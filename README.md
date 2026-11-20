@@ -45,8 +45,8 @@ Needs Node 22+, pnpm and Foundry.
 ```bash
 git clone --recurse-submodules <this repo> && cd exit-governor
 pnpm install
-pnpm test                                     # 48 contract tests + 9 library tests
-LIVE=1 pnpm --filter @exitgov/core test       # also checks a signature against the live pqcVerify
+pnpm test                                     # 48 contract tests + 8 library tests
+LIVE=1 pnpm --filter @exitgov/core test       # a 9th test checks a signature against the live pqcVerify
 cd packages/services && npx tsx src/cli.ts info    # reads the deployed contract; needs .keys/ for the key check
 ```
 
