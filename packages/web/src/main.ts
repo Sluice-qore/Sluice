@@ -53,6 +53,10 @@ async function loadTimeline() {
 
 $("receipt-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
+  if (!input("r-batch").value || !input("r-index").value) {
+    $("receipt").innerHTML = `<p class="warn">No payout has been claimed on this deployment yet. Enter a batch and a transition, or check a receipt file.</p>`;
+    return;
+  }
   try {
     const ok = await checkPayout($("receipt"), BigInt(input("r-batch").value), Number(input("r-index").value), input("r-tamper").checked);
     $<HTMLButtonElement>("r-download").disabled = !ok;

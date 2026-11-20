@@ -53,6 +53,9 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
   const latestFinal = await latestFinalBatch(batchCount);
   const note = latestFinal < batchCount - 1n ? await pending(batchCount - 1n, attested, now, blockedFrom) : "";
   const waiting = inboxLength - inboxEnd;
+  const inboxNote = hatchOpen
+    ? "No batch will take the rest: the hatch refunds each deposit no batch took, and pays every balance in full"
+    : "A batch may not leave one waiting long, and if the sequencer stops, anyone can open the escape hatch";
 
   const watchers = await Promise.all(
     config.watchtowerApis.map(async (url, i) => {
@@ -79,7 +82,7 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
     </div>
     <ul class="facts">
       <li>${batchCount} live batches, ${attested} vouched for; latest final: ${latestFinal >= 0n ? `batch ${latestFinal}` : "none yet"}${note ? `; ${esc(note)}` : ""}</li>
-      <li>Inbox: ${inboxEnd} of ${inboxLength} deposits and forced exits taken into batches${waiting > 0n ? `, ${waiting} waiting` : ""}. A batch may not leave one waiting long, and if the sequencer stops, anyone can open the escape hatch</li>
+      <li>Inbox: ${inboxEnd} of ${inboxLength} deposits and forced exits taken into batches${waiting > 0n ? `, ${waiting} waiting` : ""}. ${inboxNote}</li>
       <li>${claimCount} payouts claimed, ${queueHead} fully paid; sequencer bond ${qor(bond)}</li>
       <li>block ${block.number}, read just now from <code>${esc(config.evmRpc)}</code></li>
     </ul>
