@@ -27,7 +27,7 @@ const MINT = 3n * 10n ** 18n;
 
 /**
  * A staged attack with the real sequencer key. "mint": a genuine transfer from `from`, in a batch
- * whose accounts root also credits the sequencer with `mint` wei; the totals still balance, so the
+ * whose accounts root also credits the sequencer 3 QOR; the totals still balance, so the
  * contract accepts it. "redirect": a genuine exit from `from` to `to`, whose payout the batch sends
  * to the sequencer instead. Each batch is self-consistent, so only re-executing it exposes it.
  * "books": the mint again, with the supply raised to match, so the totals no longer equal what

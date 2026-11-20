@@ -52,7 +52,7 @@ contract GovernedVaultTest is Test {
         vault.deposit{value: 50 ether}();
         uint256 id = withdraw(alice, bob, 3 ether);
 
-        // 2% of 50 QOR can leave at once: the bucket fills to 1 QOR within the first 18 minutes.
+        // 2% of 50 QOR can leave at once: the bucket fills to 1 QOR in 6 minutes.
         vm.warp(block.timestamp + 1 hours);
         uint256 before = bob.balance;
         vault.processQueue(10);

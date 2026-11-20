@@ -80,7 +80,7 @@ export async function deployAdjudicator(actor: Actor) {
 
 export type GovernorConfig = ContractConstructorArgs<typeof exitGovernorAbi>[0];
 
-/** Deploying the governor takes about 5.8M gas, over the RPC's 5M estimate cap, so the limit is set here. */
+/** Deploying the governor takes about 5.0M gas, over the RPC's 5M estimate cap, so the limit is set here. The chain charges at least half of any limit (EVIDENCE row 32). */
 export async function deployGovernor(actor: Actor, config: GovernorConfig, bond: bigint) {
   const gasPrice = await publicClient.getGasPrice();
   return deployed(
