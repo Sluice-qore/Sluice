@@ -9,10 +9,10 @@ To check a row yourself:
 
 Contracts:
 
-| | Version 1 (rows 1 to 31) | Version 2, drill deployment (rows 32 on) |
-|---|---|---|
-| `ExitGovernor` | `0x88be752256e55141d13d07b046f26b15b7febdf6` | `0x2a668c9d703654327ab9b20e99c16188c989d06b` |
-| `Adjudicator` | `0x799af5a2cf32797e5a4da69f65919f95cc11ebba` | `0x33decd319c48ee8546c730439e0c4bb5687179f8` |
+| | Version 1 (rows 1 to 31) | Version 2, drill deployment (rows 32 to 50) | Version 2, main deployment (rows 51 on) |
+|---|---|---|---|
+| `ExitGovernor` | `0x88be752256e55141d13d07b046f26b15b7febdf6` | `0x2a668c9d703654327ab9b20e99c16188c989d06b` | `0x0a58b30e71704d427ed06e7a6b9da112299dcad7` |
+| `Adjudicator` | `0x799af5a2cf32797e5a4da69f65919f95cc11ebba` | `0x33decd319c48ee8546c730439e0c4bb5687179f8` | `0x20f2b6be153fdcfc28eac631483e8a98759b06ee` |
 
 The drill deployment is version 2 with every clock in minutes (`deployments/diana-drill.json`): a 5-minute challenge window for an attested batch, 15 minutes for one nobody attested, a 10-minute freeze, and a hatch after 10 minutes.
 
@@ -94,3 +94,13 @@ Every row is on the drill deployment's contracts above. The services ran as `DEP
 | 48 | **The page, version 2.** At `?deployment=diana-drill`, the board shows the books, the batches vouched for, the inbox and both watchtowers agreeing with the chain's state. The payout receipt for transition 0 of batch 3, opened by a watchtower, passes all five checks in the browser; with the amount raised by 1 uqor, the transition check fails | page at `localhost:5173`, 13:37 UTC |
 | 49 | **The escape hatch.** The sequencer is stopped. alice deposits 0.1 QOR (inbox entry 3), and bob signs a 0.05 QOR exit that watcher-1 queues on chain (inbox entry 4), with his nonce from watcher-1's verified copy. 10 minutes after the deposit, with every batch final, watcher-2's keeper opens the hatch: from then on the contract refuses batches, deposits, forced exits and attestations | deposit `0x09a7144e87fcbe6ec5a1f6b08838150107ef45ee2ccdfe6857b26f7172b896b9`, forced exit `0x843f928550bd2e1542f45fd1e6b0ac53c1fbdd26401b74c605ecff9b39fdbca8`, hatch `0xb616dd1f29b3603794f9e6aa55ac6a2a8244953f28aa1a7ad6b144ad5a381bdf` |
 | 50 | Within 42 s, watcher-1's keeper queues each account's whole balance in the last batch's state, each paid to the account itself (alice 0.5 QOR, bob 0.6 QOR; his forced exit, which no batch took, needs nothing more), and refunds alice's 0.1 QOR deposit, which no batch took. The budget starts paying them | `0x7d2422ac6bee89c9f8241bc3496a024d836db38402fcc91e4a37ead67d51ebb6`, `0xf3e6175de5c54b0ca1b534b8e2b3ae4beb54142711ca2b097d51947108d748d9`, `0x98f1feab62e1fd7a856f9db2b5dd0e8df281027f47cb78d379372ab7b74eb154`, first payout `0x7bff3b3527b2a4f088a55fe5a0023bebcd8e45cbeb98ec25ae38ddbe9a89efa2` |
+
+## Version 2 on the main deployment, 20 Nov 2026
+
+The main deployment's clocks (`deployments/diana-v2.json`): an hour to challenge a batch a watcher vouched for, a day for one nobody did, a 6-hour freeze, and a hatch after 2 hours. Its services run as `DEPLOYMENT=diana-v2`, with logs in `.state/diana-v2/logs`.
+
+| # | What | Transaction |
+|---|---|---|
+| 51 | The main `ExitGovernor` deploys in 5,014,409 gas, block 10,436,268, bonded with 5 QOR. It binds the sequencer's, both watchers' and the auditor's ML-DSA-87 keys | `0xe75e430b5e2a51d3884eb712bc7a4de7dfbbf4cecea890430c3fd2ea911cb318` |
+| 52 | alice deposits 2 QOR and bob 1 QOR; batches 0 and 1 take them. alice signs a 0.25 QOR transfer to bob (batch 2), an exit of 0.5 QOR to herself and bob an exit of 0.25 QOR to the auditor's address (batch 3; books: 2.25 QOR in accounts + 0.75 QOR sent out = 3 QOR deposited). Both watchtowers verify each batch within 5 s, and watcher-1 vouches for each | deposits `0xbb443b82cc9bfcea41e1a4188a918d7c507774d8d50f421ca60ab31cc37d6dd2`, `0xcb5ffcb30005d56b5fc3504624fbb65cd32e0032bcab2ef9a12f3c13ed94ff0e`; batch 3 `0x77c98aca8f339f9ef6507bcb8dec2c9dab40de674057abc5c07cf9da7f378053`, its attestation `0x6d106ba2ebd0b7497eb6304eb4665c50181c4e1238948b4a86e293522cb10bc9` |
+| 53 | Batch 3 is final an hour after it landed, at 14:54:13 UTC by chain time. watcher-2's keeper claims both payouts within 20 s (the first in a block stamped 14:54:27), and pays the first 0.2 QOR, a full bucket, at 14:54:37 | claims `0x1181f466593fc5df0093ccbb74b1c19d187a128a16176b6635ce1f2129ecf309`, `0xc3e870ef1d52212ba07d543dfaaf8055a219ae19848cf165374d1a42d6463862`; payout `0x2751c4ba2309ba2c32eb3450866d5260ef5d608f892e2af373f9b4cf41949de5` |
