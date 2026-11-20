@@ -3,14 +3,16 @@ pragma solidity ^0.8.28;
 
 import {Adjudicator} from "../src/Adjudicator.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
-import {AccountProof, Fraud, Opening, PlainTransition, TxBody} from "../src/Types.sol";
+import {Governor} from "../src/governor/Governor.sol";
+import {PQKeys} from "../src/governor/PQKeys.sol";
+import {AccountProof, BatchHeader, Fraud, Opening, PlainTransition, StateOpening, TxBody} from "../src/Types.sol";
 import {Hashing} from "../src/lib/Hashing.sol";
 import {PQC} from "../src/lib/PQC.sol";
 import {Texts} from "../src/lib/Texts.sol";
-import {MockPqcKeyStatus} from "./mocks/MockPQC.sol";
 import {Harness} from "./utils/Harness.sol";
 
-contract Receiver {
+/// A payout recipient that refuses QOR until told otherwise.
+contract Refuser {
     ExitGovernor public gov;
     bool public accept;
 
@@ -22,11 +24,7 @@ contract Receiver {
         accept = a;
     }
 
-    function depositToGov() external payable {
-        gov.deposit{value: msg.value}();
-    }
-
-    function withdraw() external {
+    function pull() external {
         gov.withdrawOwed();
     }
 
@@ -36,591 +34,871 @@ contract Receiver {
 }
 
 contract ExitGovernorTest is Harness {
-    function deposit(address who, uint256 amount) internal returns (Step memory s) {
-        vm.prank(who);
-        gov.deposit{value: amount}();
-        s = stepDeposit(uint64(gov.depositCount() - 1));
-    }
+    // Setup and keys
 
-    /// Deposit and settle it in its own batch.
-    function funded(address who, uint256 amount) internal {
-        Step memory s = deposit(who, amount);
-        submit(build(one(s), uint64(gov.depositCount())));
-    }
-
-    function settle() internal {
-        vm.warp(block.timestamp + gov.challengePeriod());
-    }
-
-    function claim(address who, uint64 b) internal returns (uint256) {
-        AccountProof memory p = proofOf(who);
-        return gov.claimExit(who, b, p.balance, p.nonce, p.exitTotal, p.siblings);
-    }
-
-    // Keys
-
-    function test_constructor_bindsSequencerAndWatcherKeys() public view {
+    function test_constructor_bindsSequencerWatchersAndAuditor() public view {
         assertEq(gov.keyHash(seq), keccak256(pk(seq)));
         assertEq(gov.keyHash(w1), keccak256(pk(w1)));
         assertEq(gov.keyHash(w2), keccak256(pk(w2)));
-        assertEq(gov.signingPrefix(), bytes("qorechain-msg-v1|qorechain-diana|"));
+        assertEq(gov.keyHash(auditor), keccak256(pk(auditor)));
+        assertEq(gov.bond(), 10 ether);
+        assertEq(gov.headState(), Hashing.GENESIS);
     }
 
-    function test_constructor_refusesKeyWithoutProvenPossession() public {
-        MockPqcKeyStatus(KEY_STATUS).set(seq, true, 1, pk(seq), false);
-        vm.expectRevert(abi.encodeWithSelector(PQC.KeyNotUsable.selector, seq));
-        new ExitGovernor(config());
-    }
-
-    function test_constructor_refusesInactiveKeyStatusPrecompile() public {
-        vm.etch(KEY_STATUS, "");
-        vm.expectRevert(abi.encodeWithSelector(PQC.PrecompileUnavailable.selector, KEY_STATUS));
-        new ExitGovernor(config());
-    }
-
-    function test_constructor_refusesChainIdThatCouldBreakThePrefix() public {
+    function test_constructor_refusesInconsistentParameters() public {
         ExitGovernor.Config memory c = config();
-        c.chainId = "qorechain|diana";
-        vm.expectRevert(ExitGovernor.BadConfig.selector);
+        c.slowPeriod = c.challengePeriod - 1;
+        vm.expectRevert(Governor.BadConfig.selector);
+        new ExitGovernor(c);
+
+        c = config();
+        c.hatchDelay = c.inclusionDelay;
+        vm.expectRevert(Governor.BadConfig.selector);
+        new ExitGovernor(c);
+
+        c = config();
+        c.minExit = 0;
+        vm.expectRevert(Governor.BadConfig.selector);
+        new ExitGovernor(c);
+
+        c = config();
+        c.chainId = "qorechain diana";
+        vm.expectRevert(PQKeys.BadChainId.selector);
         new ExitGovernor(c);
     }
 
-    // Deposits
+    function test_bindKey_anyoneMayBindARegisteredKey() public {
+        gov.bindKey(carol);
+        assertEq(gov.keyHash(carol), keccak256(pk(carol)));
+    }
 
-    function test_deposit_queuesAndBindsTheDepositorsKey() public {
-        deposit(alice, 5 ether);
-        (address to, uint256 amount) = gov.depositQueue(0);
-        assertEq(to, alice);
-        assertEq(amount, 5 ether);
-        assertEq(gov.escrow(), 5 ether);
+    function test_bindKey_refusesAnUnregisteredKey() public {
+        vm.expectRevert(abi.encodeWithSelector(PQC.KeyNotUsable.selector, dave));
+        gov.bindKey(dave);
+    }
+
+    // The inbox
+
+    function test_deposit_queuesAnEntryAndCountsEscrow() public {
+        uint64 k = depositAs(alice, 2 ether);
+        (address account, uint8 kind, uint64 time, address to, uint64 nonce, uint256 amount) = gov.inbox(k);
+        assertEq(account, alice);
+        assertEq(kind, Hashing.KIND_DEPOSIT);
+        assertEq(time, block.timestamp);
+        assertEq(to, address(0));
+        assertEq(nonce, 0);
+        assertEq(amount, 2 ether);
+        assertEq(gov.escrow(), 2 ether);
         assertEq(gov.keyHash(alice), keccak256(pk(alice)));
     }
 
-    function test_deposit_refusesDustAndSmallAmounts() public {
-        vm.startPrank(alice);
-        vm.expectRevert(ExitGovernor.BadAmount.selector);
-        gov.deposit{value: 1 ether + 1}();
+    function test_deposit_refusesSmallAmountsFractionsAndUnkeyedAccounts() public {
+        vm.prank(alice);
         vm.expectRevert(ExitGovernor.BadAmount.selector);
         gov.deposit{value: 0.5 ether}();
-        vm.stopPrank();
-    }
 
-    function test_deposit_refusesAccountWithoutRegisteredKey() public {
-        address nobody = makeAddr("nobody");
-        vm.deal(nobody, 10 ether);
-        vm.prank(nobody);
-        vm.expectRevert(abi.encodeWithSelector(PQC.KeyNotUsable.selector, nobody));
+        vm.prank(alice);
+        vm.expectRevert(ExitGovernor.BadAmount.selector);
+        gov.deposit{value: 1 ether + 1}();
+
+        vm.deal(dave, 10 ether);
+        vm.prank(dave);
+        vm.expectRevert(abi.encodeWithSelector(PQC.KeyNotUsable.selector, dave));
         gov.deposit{value: 1 ether}();
     }
 
-    // Batch submission
+    function test_forceExit_queuesTheAccountsSignedExit() public {
+        uint64 k = forceExitAs(alice, dave, 1 ether, 0);
+        (address account, uint8 kind,, address to, uint64 nonce, uint256 amount) = gov.inbox(k);
+        assertEq(account, alice);
+        assertEq(kind, Hashing.KIND_FORCED_EXIT);
+        assertEq(to, dave);
+        assertEq(nonce, 0);
+        assertEq(amount, 1 ether);
+        assertEq(gov.escrow(), 0);
+    }
 
-    function test_submit_acceptsSignedBatch() public {
-        funded(alice, 10 ether);
+    function test_forceExit_refusesBadSignaturesKeysAndAmounts() public {
+        bytes memory key = pk(alice);
+        bytes memory bobKey = pk(bob);
+        bytes memory sig = sign(alice, exitText(alice, dave, 1 ether, 0));
+
+        vm.expectRevert(PQKeys.BadSignature.selector);
+        gov.forceExit(alice, dave, 2 ether, 0, key, sig);
+
+        vm.expectRevert(abi.encodeWithSelector(PQKeys.WrongKey.selector, alice));
+        gov.forceExit(alice, dave, 1 ether, 0, bobKey, sig);
+
+        vm.expectRevert(ExitGovernor.BadAmount.selector);
+        gov.forceExit(alice, dave, 0.05 ether, 0, key, sig);
+
+        vm.expectRevert(ExitGovernor.BadAmount.selector);
+        gov.forceExit(alice, address(0), 1 ether, 0, key, sig);
+    }
+
+    // Batches
+
+    function test_submit_acceptsABatchWhoseBooksBalance() public {
+        uint64 k = depositAs(alice, 2 ether);
+        submit(build(one(stepInbox(k))));
         assertEq(gov.batchCount(), 1);
-        assertEq(gov.headRoot(), root());
-        assertEq(gov.headDepositsEnd(), 1);
+        assertEq(gov.headState(), digest(current()));
+        assertEq(gov.headInboxEnd(), 1);
+        (uint256 s, uint256 e) = gov.headTotals();
+        assertEq(s, 2 ether);
+        assertEq(e, 0);
     }
 
-    function test_submit_refusesSignatureFromAnotherKey() public {
-        Step memory s = deposit(alice, 10 ether);
-        Built memory b = build(one(s), 1);
-        b.signature = sign(alice, "anything");
-        vm.expectRevert(ExitGovernor.BadSignature.selector);
+    function test_submit_refusesAnotherKeysSignature() public {
+        uint64 k = depositAs(alice, 2 ether);
+        Built memory b = build(one(stepInbox(k)));
+        b.signature = sign(bob, Texts.batch(address(gov), b.header));
+        vm.expectRevert(PQKeys.BadSignature.selector);
         submit(b);
     }
 
-    function test_submit_refusesSignatureForAnotherChain() public {
-        Step memory s = deposit(alice, 10 ether);
-        Built memory b = build(one(s), 1);
-        Texts.BatchFields memory f = Texts.BatchFields(
-            b.header.index,
-            b.header.prevRoot,
-            b.header.postRoot,
-            b.header.transitionsRoot,
-            b.header.txCount,
-            b.header.depositsStart,
-            b.header.depositsEnd,
-            b.header.dataHash,
-            b.header.plaintextHash
-        );
-        b.signature = FakeSign.withPrefix(pk(seq), "qorechain-msg-v1|qorechain-vladi|", Texts.batch(address(gov), f));
-        vm.expectRevert(ExitGovernor.BadSignature.selector);
-        submit(b);
-    }
+    function test_submit_refusesHeadersThatDoNotFitTheChain() public {
+        uint64 k = depositAs(alice, 2 ether);
+        Built memory b = build(one(stepInbox(k)));
+        BatchHeader memory good = b.header;
 
-    function test_submit_refusesPubkeyThatIsNotTheBoundOne() public {
-        Step memory s = deposit(alice, 10 ether);
-        Built memory b = build(one(s), 1);
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.WrongKey.selector, seq));
-        gov.submitBatch(b.header, pk(w1), b.signature, b.sealedPayload);
-    }
-
-    function test_submit_inactiveVerifyPrecompileIsNotAVerdict() public {
-        Step memory s = deposit(alice, 10 ether);
-        Built memory b = build(one(s), 1);
-        vm.etch(VERIFY, "");
-        vm.expectRevert(abi.encodeWithSelector(PQC.PrecompileUnavailable.selector, VERIFY));
-        submit(b);
-    }
-
-    function test_submit_refusesInconsistentHeaders() public {
-        Step memory s = deposit(alice, 10 ether);
-        Built memory b = build(one(s), 1);
-
-        Built memory bad = b;
-        bad.header.index = 1;
-        vm.expectRevert(ExitGovernor.BadHeader.selector);
-        submit(bad);
-
-        bad = build(one(s), 1);
-        bad.header.prevRoot = keccak256("other");
-        vm.expectRevert(ExitGovernor.BadHeader.selector);
-        submit(bad);
-
-        bad = build(one(s), 2);
-        vm.expectRevert(ExitGovernor.BadHeader.selector);
-        submit(bad);
-
-        bad = build(one(s), 1);
-        bad.sealedPayload = "other payload";
-        vm.expectRevert(ExitGovernor.BadHeader.selector);
-        submit(bad);
-    }
-
-    // Exits
-
-    function test_exit_isPaidThroughTheBudget() public {
-        funded(alice, 100 ether);
-        submit(build(one(stepExit(alice, 30 ether)), 1));
-        settle();
-        claim(alice, 1);
-
-        uint256 before = alice.balance;
-        gov.processQueue(10);
-        // Capacity is 2% of the 100 QOR escrow.
-        assertEq(alice.balance - before, 2 ether);
-
-        for (uint256 i; i < 200 && gov.queueHead() == 0; ++i) {
-            vm.warp(block.timestamp + 6 minutes);
-            gov.processQueue(10);
+        BatchHeader[] memory bad = new BatchHeader[](6);
+        for (uint256 i; i < bad.length; ++i) {
+            bad[i] = BatchHeader(
+                good.index,
+                good.prevState,
+                good.accountsRoot,
+                good.supply,
+                good.exited,
+                good.transitionsRoot,
+                good.txCount,
+                good.inboxStart,
+                good.inboxEnd,
+                good.dataHash,
+                good.plaintextHash
+            );
         }
-        assertEq(alice.balance - before, 30 ether);
-        assertEq(gov.escrow(), 70 ether);
-    }
-
-    function test_exit_cannotBeClaimedBeforeFinality() public {
-        funded(alice, 10 ether);
-        submit(build(one(stepExit(alice, 5 ether)), 1));
-        AccountProof memory p = proofOf(alice);
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotFinal.selector, uint64(1)));
-        gov.claimExit(alice, 1, p.balance, p.nonce, p.exitTotal, p.siblings);
-    }
-
-    function test_exit_cannotBeClaimedTwice() public {
-        funded(alice, 10 ether);
-        submit(build(one(stepExit(alice, 5 ether)), 1));
-        settle();
-        claim(alice, 1);
-        AccountProof memory p = proofOf(alice);
-        vm.expectRevert(ExitGovernor.NothingToClaim.selector);
-        gov.claimExit(alice, 1, p.balance, p.nonce, p.exitTotal, p.siblings);
-    }
-
-    function test_queue_isFirstComeFirstServed() public {
-        Step memory da = deposit(alice, 100 ether);
-        Step memory db = deposit(bob, 100 ether);
-        submit(build(two(da, db), 2));
-        submit(build(two(stepExit(alice, 3 ether), stepExit(bob, 3 ether)), 2));
-        settle();
-        claim(bob, 1);
-        claim(alice, 1);
-
-        uint256 a0 = alice.balance;
-        uint256 b0 = bob.balance;
-        gov.processQueue(10); // 4 QOR of budget: bob first in line
-        assertEq(bob.balance - b0, 3 ether);
-        assertEq(alice.balance - a0, 1 ether);
-    }
-
-    function test_failedPayout_isCreditedAndQueueMovesOn() public {
-        Receiver r = new Receiver(gov);
-        _register(address(r));
-        r.depositToGov{value: 10 ether}();
-        Step memory dr = stepDeposit(0);
-        Step memory db = deposit(bob, 10 ether);
-        submit(build(two(dr, db), 2));
-        submit(build(two(stepExit(address(r), 0.1 ether), stepExit(bob, 0.1 ether)), 2));
-        settle();
-        claim(address(r), 1);
-        claim(bob, 1);
-
-        uint256 b0 = bob.balance;
-        gov.processQueue(10);
-        assertEq(gov.owed(address(r)), 0.1 ether);
-        assertEq(bob.balance - b0, 0.1 ether);
-
-        r.setAccept(true);
-        r.withdraw();
-        assertEq(address(r).balance, 0.1 ether);
-    }
-
-    // Freeze, resume, veto
-
-    function test_alarm_freezesPayoutsUntilQuorumResumes() public {
-        funded(alice, 100 ether);
-        submit(build(one(stepExit(alice, 1 ether)), 1));
-        settle();
-        claim(alice, 1);
-
-        alarm(w1, 1, gov.REASON_MANUAL());
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.PayoutsFrozen.selector, gov.frozenUntil()));
-        gov.processQueue(10);
-
-        quorumResume();
-        uint256 before = alice.balance;
-        gov.processQueue(10);
-        assertEq(alice.balance - before, 1 ether);
-    }
-
-    function test_alarm_refusesNonWatcherBadSignatureAndReplay() public {
-        bytes memory byAlice = sign(alice, Texts.alarm(address(gov), alice, 0, 3, 0));
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotWatcher.selector, alice));
-        gov.raiseAlarm(alice, 0, 3, 0, pk(alice), byAlice);
-
-        bytes memory forged = sign(w2, Texts.alarm(address(gov), w1, 0, 3, 0));
-        vm.expectRevert(ExitGovernor.BadSignature.selector);
-        gov.raiseAlarm(w1, 0, 3, 0, pk(w1), forged);
-
-        bytes memory sig = sign(w1, Texts.alarm(address(gov), w1, 0, 3, 0));
-        gov.raiseAlarm(w1, 0, 3, 0, pk(w1), sig);
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.BadSequence.selector, uint64(1)));
-        gov.raiseAlarm(w1, 0, 3, 0, pk(w1), sig);
-    }
-
-    function test_resume_needsQuorumAndTheCurrentFreeze() public {
-        alarm(w1, 0, 3);
-        address[] memory ws = new address[](1);
-        bytes[] memory pks = new bytes[](1);
-        bytes[] memory sigs = new bytes[](1);
-        (ws[0], pks[0], sigs[0]) = (w1, pk(w1), sign(w1, Texts.resume(address(gov), w1, 1)));
-        vm.expectRevert(ExitGovernor.BadQuorum.selector);
-        gov.resume(ws, pks, sigs);
-
-        // Signatures for freeze 1 cannot lift freeze 2.
-        address[] memory both = sortedWatchers();
-        bytes[] memory pk2 = new bytes[](2);
-        bytes[] memory sig2 = new bytes[](2);
-        for (uint256 i; i < 2; ++i) {
-            pk2[i] = pk(both[i]);
-            sig2[i] = sign(both[i], Texts.resume(address(gov), both[i], 1));
+        bad[0].index = 1;
+        bad[1].prevState = keccak256("elsewhere");
+        bad[2].txCount = 0;
+        bad[3].txCount = MAX_TXS + 1;
+        bad[4].inboxEnd = 2;
+        bad[5].dataHash = keccak256("other bytes");
+        bytes memory key = pk(seq);
+        for (uint256 i; i < bad.length; ++i) {
+            vm.expectRevert(ExitGovernor.BadHeader.selector);
+            gov.submitBatch(bad[i], key, b.signature, b.sealedPayload);
         }
-        alarm(w2, 0, 3);
-        vm.expectRevert(ExitGovernor.BadSignature.selector);
-        gov.resume(both, pk2, sig2);
     }
 
-    function test_veto_dropsAClaimWhileFrozen() public {
-        funded(alice, 100 ether);
-        Step memory db = deposit(bob, 100 ether);
-        submit(build(two(db, stepExit(alice, 1 ether)), 2));
-        settle();
-        uint256 id = claim(alice, 1);
-
-        alarm(w1, 1, gov.REASON_INVARIANT());
-        quorumVeto(id);
-        quorumResume();
-
-        uint256 before = alice.balance;
-        gov.processQueue(10);
-        assertEq(alice.balance, before);
-        assertEq(gov.queueHead(), 1);
-        assertEq(gov.escrow(), 200 ether);
-    }
-
-    // Fraud: transitions
-
-    function test_fraud_wrongPostRootOnDeposit() public {
-        Step memory s = deposit(alice, 10 ether);
-        s.post = keccak256("not the real root");
-        Built memory b = build(one(s), 1);
+    function test_submit_refusesBooksThatDoNotBalance() public {
+        uint64 k = depositAs(alice, 2 ether);
+        Step[] memory steps = one(stepInbox(k));
+        steps[0].post.supply = 3 ether;
+        Built memory b = build(steps);
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.Unbalanced.selector, 2 ether, 3 ether, 0));
         submit(b);
-
-        uint256 c0 = challenger.balance;
-        vm.prank(challenger);
-        gov.challengeTransition(0, opening(b, s, 0), s.body, s.first, s.second, "");
-
-        assertEq(gov.batchCount(), 0);
-        assertEq(gov.bond(), 0);
-        assertEq(challenger.balance - c0, 5 ether);
-        assertEq(gov.escrow(), 15 ether);
     }
 
-    function test_fraud_signatureOverDifferentAmount() public {
-        funded(alice, 10 ether);
-        Step memory s = stepTransfer(alice, bob, 2 ether);
-        s.body.signature = sign(alice, Texts.transfer(address(gov), alice, bob, 3 ether, 0));
-        s.txHash = Hashing.userTxHash(Texts.transfer(address(gov), alice, bob, 2 ether, 0), s.body.signature);
-        Built memory b = build(one(s), 1);
+    function test_submit_refusesAnExitedTotalThatGoesDown() public {
+        fundedAndFinal(2 ether, 1 ether);
+        submit(build(one(stepExit(alice, dave, 1 ether))));
+        Step memory t = stepTransfer(bob, alice, 0.5 ether);
+        t.post.supply += 1 ether;
+        t.post.exited -= 1 ether;
+        Built memory b = build(one(t));
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.Unbalanced.selector, 3 ether, 3 ether, 0));
         submit(b);
-
-        vm.prank(challenger);
-        gov.challengeTransition(1, opening(b, s, 0), s.body, s.first, s.second, pk(alice));
-        assertEq(gov.batchCount(), 1);
     }
 
-    function test_fraud_transferFromAccountWithoutBoundKey() public {
-        funded(alice, 10 ether);
-        submit(build(one(stepTransfer(alice, carol, 4 ether)), 1)); // carol never bound a key
-        Step memory s = stepTransfer(carol, bob, 1 ether);
-        Built memory b = build(one(s), 1);
+    function test_submit_refusesBondBelowMinimum() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        t.post.accountsRoot = keccak256("minted");
+        Built memory b = build(one(t));
         submit(b);
+        challenge(1, b, t, 0);
+        Built memory again = build(one(stepTransfer(bob, carol, 0.1 ether)));
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.BondTooLow.selector, 0, 10 ether));
+        submit(again);
+    }
 
-        vm.prank(challenger);
-        gov.challengeTransition(2, opening(b, s, 0), s.body, s.first, s.second, pk(carol));
+    // Forced inclusion
+
+    function test_inbox_aRecentEntryMayWaitForTheNextBatch() public {
+        fundedAndFinal(2 ether, 1 ether);
+        forceExitAs(alice, dave, 1 ether, 0);
+        vm.warp(block.timestamp + 599);
+        submit(build(one(stepTransfer(bob, carol, 0.5 ether))));
         assertEq(gov.batchCount(), 2);
     }
 
-    function test_fraud_overspendIsInvalid() public {
-        funded(alice, 10 ether);
-        bytes memory text = Texts.transfer(address(gov), alice, bob, 50 ether, 0);
-        Step memory s;
-        s.body = TxBody(Hashing.KIND_TRANSFER, alice, bob, 50 ether, 0, 0, sign(alice, text));
-        s.txHash = Hashing.userTxHash(text, s.body.signature);
-        s.pre = root();
-        s.post = keccak256("whatever the sequencer claimed");
-        s.first = proofOf(alice);
-        s.second = proofOf(bob);
-        Built memory b = build(one(s), 1);
+    function test_inbox_refusesABatchThatLeavesAnOverdueEntry() public {
+        fundedAndFinal(2 ether, 1 ether);
+        uint64 k = forceExitAs(alice, dave, 1 ether, 0);
+        vm.warp(block.timestamp + 600);
+        Built memory b = build(one(stepTransfer(bob, carol, 0.5 ether)));
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.InboxOverdue.selector, k));
         submit(b);
-
-        vm.prank(challenger);
-        gov.challengeTransition(1, opening(b, s, 0), s.body, s.first, s.second, pk(alice));
-        assertEq(gov.batchCount(), 1);
     }
 
-    function test_fraud_honestTransitionCannotBeRejected() public {
-        funded(alice, 10 ether);
-        Step memory s = stepTransfer(alice, bob, 2 ether);
-        Built memory b = build(one(s), 1);
+    function test_inbox_aBacklogMustFillWholeBatches() public {
+        for (uint256 i; i < 5; ++i) {
+            depositAs(alice, 1 ether);
+        }
+        vm.warp(block.timestamp + 600);
+        Step memory s0 = stepInbox(0);
+        Step memory s1 = stepInbox(1);
+        Step memory s2 = stepInbox(2);
+        Step memory s3 = stepInbox(3);
+
+        Built memory short_ = build(three(s0, s1, s2));
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.InboxOverdue.selector, 3));
+        submit(short_);
+
+        submit(build(four(s0, s1, s2, s3)));
+        submit(build(two(stepInbox(4), stepTransfer(alice, bob, 1 ether))));
+        assertEq(gov.headInboxEnd(), 5);
+    }
+
+    // Attestations and finality
+
+    function test_finality_takesTheLongWaitWithoutAnAttestation() public {
+        uint64 k = depositAs(alice, 2 ether);
+        submit(build(one(stepInbox(k))));
+        vm.warp(block.timestamp + 3600);
+        assertFalse(gov.isFinal(0));
+        vm.warp(block.timestamp + 86400 - 3600 - 1);
+        assertFalse(gov.isFinal(0));
+        vm.warp(block.timestamp + 1);
+        assertTrue(gov.isFinal(0));
+    }
+
+    function test_finality_anAttestationShortensTheWait() public {
+        uint64 k = depositAs(alice, 2 ether);
+        submit(build(one(stepInbox(k))));
+        attestAs(w1, 0);
+        assertEq(gov.attestedCount(), 1);
+        assertEq(gov.getBatch(0).attester, w1);
+        vm.warp(block.timestamp + 3599);
+        assertFalse(gov.isFinal(0));
+        vm.warp(block.timestamp + 1);
+        assertTrue(gov.isFinal(0));
+    }
+
+    function test_attest_theAuditorMayVouch() public {
+        uint64 k = depositAs(alice, 2 ether);
+        submit(build(one(stepInbox(k))));
+        attestAs(auditor, 0);
+        assertEq(gov.getBatch(0).attester, auditor);
+    }
+
+    function test_attest_refusesOutOfOrderStrangersAndBadSignatures() public {
+        uint64 k = depositAs(alice, 2 ether);
+        submit(build(one(stepInbox(k))));
+        submit(build(one(stepTransfer(alice, bob, 1 ether))));
+        ExitGovernor.Batch memory b1 = gov.getBatch(1);
+        ExitGovernor.Batch memory b0 = gov.getBatch(0);
+        bytes memory w1Key = pk(w1);
+
+        bytes memory sig1 = sign(w1, Texts.attest(address(gov), w1, 1, b1.postState, b1.dataHash));
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoSuchBatch.selector, 1));
+        gov.attest(1, w1, w1Key, sig1);
+
+        bytes memory bobKey = pk(bob);
+        bytes memory bobSig = sign(bob, Texts.attest(address(gov), bob, 0, b0.postState, b0.dataHash));
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotAttester.selector, bob));
+        gov.attest(0, bob, bobKey, bobSig);
+
+        bytes memory wrongState = sign(w1, Texts.attest(address(gov), w1, 0, b1.postState, b0.dataHash));
+        vm.expectRevert(PQKeys.BadSignature.selector);
+        gov.attest(0, w1, w1Key, wrongState);
+
+        attestAs(w1, 0);
+        attestAs(w2, 1);
+        bytes memory beyond = sign(w1, Texts.attest(address(gov), w1, 2, b1.postState, b1.dataHash));
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoSuchBatch.selector, 2));
+        gov.attest(2, w1, w1Key, beyond);
+    }
+
+    // Payouts
+
+    function test_payout_anExitToAnyAddressIsPaidAfterFinality() public {
+        fundedAndFinal(5 ether, 1 ether);
+        Step memory e = stepExit(alice, dave, 2 ether);
+        Built memory b = build(one(e));
+        submit(b);
+        attestAs(w1, 1);
+        Opening memory o = opening(b, e, 0);
+
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotFinal.selector, 1));
+        gov.claimPayout(1, o);
+
+        vm.warp(block.timestamp + 3600);
+        vm.expectEmit(address(gov));
+        emit Governor.PayoutQueued(0, dave, 2 ether);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.ExitClaimed(0, 1, 0);
+        gov.claimPayout(1, o);
+
+        drain();
+        assertEq(dave.balance, 2 ether);
+        assertEq(gov.escrow(), 4 ether);
+    }
+
+    function test_payout_refusesTransfersOverclaimsAndDoubleClaims() public {
+        fundedAndFinal(5 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        Step memory e = stepExit(alice, dave, 1 ether);
+        Built memory b = build(two(t, e));
+        submit(b);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
+
+        Opening memory transferLeaf = opening(b, t, 0);
+        vm.expectRevert(Governor.NothingToClaim.selector);
+        gov.claimPayout(1, transferLeaf);
+
+        Opening memory o = opening(b, e, 1);
+        o.payAmount = 2 ether;
+        vm.expectRevert(ExitGovernor.ProofMismatch.selector);
+        gov.claimPayout(1, o);
+
+        o.payAmount = 1 ether;
+        gov.claimPayout(1, o);
+        vm.expectRevert(ExitGovernor.AlreadyClaimed.selector);
+        gov.claimPayout(1, o);
+    }
+
+    function test_forcedExit_takesEffectAndPaysOut() public {
+        fundedAndFinal(5 ether, 1 ether);
+        uint64 k = forceExitAs(alice, dave, 2 ether, 0);
+        Step memory f = stepInbox(k);
+        assertEq(f.payTo, dave);
+        assertEq(f.payAmount, 2 ether);
+        Built memory b = build(one(f));
+        submit(b);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
+        gov.claimPayout(1, opening(b, f, 0));
+        drain();
+        assertEq(dave.balance, 2 ether);
+    }
+
+    function test_forcedExit_withAStaleNonceChangesNothing() public {
+        fundedAndFinal(5 ether, 1 ether);
+        submit(build(one(stepTransfer(alice, bob, 1 ether))));
+        uint64 k = forceExitAs(alice, dave, 2 ether, 0);
+        Step memory f = stepInbox(k);
+        assertEq(f.payAmount, 0);
+        assertEq(digest(f.pre), digest(f.post));
+        Built memory b = build(one(f));
         submit(b);
 
+        Opening memory o = opening(b, f, 0);
+        bytes memory key = pk(alice);
         vm.expectRevert(ExitGovernor.NoFraud.selector);
-        gov.challengeTransition(1, opening(b, s, 0), s.body, s.first, s.second, pk(alice));
+        gov.challengeTransition(2, o, f.pre, f.post, f.body, f.first, f.second, key);
     }
 
-    function test_fraud_wrongPubkeyFromChallengerIsNotFraud() public {
-        funded(alice, 10 ether);
-        Step memory s = stepTransfer(alice, bob, 2 ether);
-        Built memory b = build(one(s), 1);
+    // Fraud proofs
+
+    function test_fraud_aMintedBalanceIsRejectedAndTheBondSplit() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        _touch(seq);
+        acct[seq].balance += 3 ether;
+        t.post = current();
+        Built memory b = build(one(t));
         submit(b);
+
+        uint256 before = challenger.balance;
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.WRONG_POST_STATE, 10 ether);
+        challenge(1, b, t, 0);
+        assertEq(gov.batchCount(), 1);
+        assertEq(gov.bond(), 0);
+        assertEq(challenger.balance - before, 5 ether);
+        assertEq(gov.escrow(), 3 ether + 5 ether);
+    }
+
+    function test_fraud_totalsThatBalanceButAreWrong() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        t.post.supply -= 1 ether;
+        t.post.exited += 1 ether;
+        Built memory b = build(one(t));
+        submit(b);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.WRONG_POST_STATE, 10 ether);
+        challenge(1, b, t, 0);
+    }
+
+    function test_fraud_aPayoutRedirectedToTheSequencer() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory e = stepExit(alice, dave, 1 ether);
+        e.payTo = seq;
+        Built memory b = build(one(e));
+        submit(b);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.WRONG_PAYOUT, 10 ether);
+        challenge(1, b, e, 0);
+    }
+
+    function test_fraud_aPayoutAttachedToATransfer() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        (t.payTo, t.payAmount) = (seq, 1 ether);
+        Built memory b = build(one(t));
+        submit(b);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.WRONG_PAYOUT, 10 ether);
+        challenge(1, b, t, 0);
+    }
+
+    function test_fraud_aDepositCreditedToTheWrongAccount() public {
+        uint64 k = depositAs(alice, 2 ether);
+        Step memory d = stepInbox(k);
+        acct[alice].balance -= 2 ether;
+        _touch(bob);
+        acct[bob].balance += 2 ether;
+        d.post = current();
+        Built memory b = build(one(d));
+        submit(b);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(0, challenger, Fraud.WRONG_POST_STATE, 10 ether);
+        challenge(0, b, d, 0);
+    }
+
+    function test_fraud_aForcedExitTreatedAsANoOp() public {
+        fundedAndFinal(5 ether, 1 ether);
+        uint64 k = forceExitAs(alice, dave, 2 ether, 0);
+        Step memory f;
+        f.body = TxBody(Hashing.KIND_FORCED_EXIT, alice, dave, 2 ether, 0, k, "");
+        f.txHash = Hashing.inboxTxHash(k);
+        f.pre = current();
+        f.post = f.pre;
+        f.first = proofOf(alice);
+        Built memory b = build(one(f));
+        submit(b);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.WRONG_POST_STATE, 10 ether);
+        challenge(1, b, f, 0);
+    }
+
+    function test_fraud_aUserTransactionInAnInboxSlot() public {
+        fundedAndFinal(5 ether, 1 ether);
+        uint64 k = depositAs(carol, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        Step memory d = stepInbox(k);
+        Built memory b = build(two(t, d));
+        submit(b);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.INVALID_TX, 10 ether);
+        challenge(1, b, t, 0);
+    }
+
+    function test_fraud_aSignatureFromTheWrongKey() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        bytes memory text = Texts.transfer(address(gov), alice, bob, 1 ether, 0);
+        t.body.signature = sign(bob, text);
+        t.txHash = Hashing.userTxHash(text, t.body.signature);
+        Built memory b = build(one(t));
+        submit(b);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.INVALID_TX, 10 ether);
+        challenge(1, b, t, 0);
+    }
+
+    function test_fraud_anExitBelowTheMinimum() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory e = stepExit(alice, dave, 0.05 ether);
+        Built memory b = build(one(e));
+        submit(b);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.INVALID_TX, 10 ether);
+        challenge(1, b, e, 0);
+    }
+
+    function test_fraud_aRejectionUndoesLaterAttestations() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        t.post.accountsRoot = keccak256("minted");
+        Built memory b = build(one(t));
+        submit(b);
+        attestAs(w1, 1);
+        assertEq(gov.attestedCount(), 2);
+        challenge(1, b, t, 0);
+        assertEq(gov.attestedCount(), 1);
+    }
+
+    function test_challenge_theChallengersOwnMistakesRevert() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        Built memory b = build(one(t));
+        submit(b);
+        Opening memory o = opening(b, t, 0);
+        bytes memory aliceKey = pk(alice);
+        bytes memory bobKey = pk(bob);
+
+        StateOpening memory wrongPre = StateOpening(t.pre.accountsRoot, t.pre.supply + 1, t.pre.exited);
+        vm.expectRevert(Adjudicator.BadOpening.selector);
+        gov.challengeTransition(1, o, wrongPre, t.post, t.body, t.first, t.second, aliceKey);
 
         vm.expectRevert(abi.encodeWithSelector(Adjudicator.WrongKey.selector, alice));
-        gov.challengeTransition(1, opening(b, s, 0), s.body, s.first, s.second, pk(bob));
+        gov.challengeTransition(1, o, t.pre, t.post, t.body, t.first, t.second, bobKey);
+
+        AccountProof memory wrongFirst = t.second;
+        vm.expectRevert(Adjudicator.ProofMismatch.selector);
+        gov.challengeTransition(1, o, t.pre, t.post, t.body, wrongFirst, t.second, aliceKey);
+
+        vm.expectRevert(ExitGovernor.NoFraud.selector);
+        gov.challengeTransition(1, o, t.pre, t.post, t.body, t.first, t.second, aliceKey);
     }
 
-    function test_fraud_inactivePrecompileIsNotFraud() public {
-        funded(alice, 10 ether);
-        Step memory s = stepTransfer(alice, bob, 2 ether);
-        Built memory b = build(one(s), 1);
+    function test_challenge_refusesAFinalBatch() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 1 ether);
+        t.post.accountsRoot = keccak256("minted");
+        Built memory b = build(one(t));
+        submit(b);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
+        Opening memory o = opening(b, t, 0);
+        bytes memory key = pk(alice);
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.BatchIsFinal.selector, 1));
+        gov.challengeTransition(1, o, t.pre, t.post, t.body, t.first, t.second, key);
+    }
+
+    // Links and data
+
+    function test_link_aBrokenChain() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step[] memory steps = two(stepTransfer(alice, bob, 0.5 ether), stepTransfer(bob, carol, 0.5 ether));
+        steps[1].pre = steps[0].pre;
+        Built memory b = build(steps);
+        submit(b);
+        Opening memory x = opening(b, steps[0], 0);
+        Opening memory y = opening(b, steps[1], 1);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.BROKEN_CHAIN, 10 ether);
+        vm.prank(challenger);
+        gov.challengeLink(1, Fraud.LINK_GAP, x, y);
+    }
+
+    function test_link_aBadStart() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step[] memory steps = two(stepTransfer(alice, bob, 0.5 ether), stepTransfer(bob, carol, 0.5 ether));
+        Built memory b = build(steps);
+        steps[0].pre.supply += 1;
+        b.leaves[0] = leafOf(steps[0], 0);
+        relink(b);
+        submit(b);
+        Opening memory x = opening(b, steps[0], 0);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.BAD_START, 10 ether);
+        vm.prank(challenger);
+        gov.challengeLink(1, Fraud.LINK_START, x, x);
+    }
+
+    function test_link_aBadEnd() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step[] memory steps = two(stepTransfer(alice, carol, 0.1 ether), stepTransfer(carol, bob, 0.1 ether));
+        Built memory b = build(steps);
+        steps[1].post.supply += 1;
+        b.leaves[1] = leafOf(steps[1], 1);
+        relink(b);
+        submit(b);
+        Opening memory last = opening(b, steps[1], 1);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.BAD_END, 10 ether);
+        vm.prank(challenger);
+        gov.challengeLink(1, Fraud.LINK_END, last, last);
+    }
+
+    function test_link_anEmptyLeafAndAnHonestChain() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step[] memory steps = three(
+            stepTransfer(alice, bob, 0.5 ether), stepTransfer(bob, carol, 0.5 ether), stepTransfer(carol, alice, 0.1 ether)
+        );
+        Built memory b = build(steps);
+        Opening memory x = opening(b, steps[0], 0);
+        Opening memory y = opening(b, steps[1], 1);
+        b.leaves[2] = bytes32(0);
+        relink(b);
         submit(b);
 
-        vm.etch(VERIFY, "");
-        vm.expectRevert(abi.encodeWithSelector(PQC.PrecompileUnavailable.selector, VERIFY));
-        gov.challengeTransition(1, opening(b, s, 0), s.body, s.first, s.second, pk(alice));
-    }
+        x.proof = leafProof(b.leaves, 0);
+        y.proof = leafProof(b.leaves, 1);
+        vm.expectRevert(ExitGovernor.NoFraud.selector);
+        gov.challengeLink(1, Fraud.LINK_GAP, x, y);
 
-    function test_fraud_finalBatchCannotBeChallenged() public {
-        Step memory s = deposit(alice, 10 ether);
-        s.post = keccak256("wrong");
-        Built memory b = build(one(s), 1);
-        submit(b);
-        settle();
-
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.BatchIsFinal.selector, uint64(0)));
-        gov.challengeTransition(0, opening(b, s, 0), s.body, s.first, s.second, "");
-    }
-
-    function test_fraud_rollsBackLaterBatches() public {
-        funded(alice, 10 ether);
-        bytes32 goodRoot = gov.headRoot();
-
-        Step memory bad = stepTransfer(alice, bob, 1 ether);
-        bad.post = keccak256("wrong");
-        Built memory b1 = build(one(bad), 1);
-        submit(b1);
-        Step memory later = stepTransfer(alice, bob, 1 ether);
-        later.pre = bad.post;
-        submit(build(one(later), 1));
-        assertEq(gov.batchCount(), 3);
-
-        gov.challengeTransition(1, opening(b1, bad, 0), bad.body, bad.first, bad.second, pk(alice));
-        assertEq(gov.batchCount(), 1);
-        assertEq(gov.headRoot(), goodRoot);
-        assertEq(gov.headDepositsEnd(), 1);
-    }
-
-    function test_rejectedSequencerCannotSubmitUntilRebonded() public {
-        Step memory s = deposit(alice, 10 ether);
-        s.post = keccak256("wrong");
-        Built memory b = build(one(s), 1);
-        submit(b);
-        gov.challengeTransition(0, opening(b, s, 0), s.body, s.first, s.second, "");
-
-        Built memory again = build(one(s), 1);
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.BondTooLow.selector, 0, 10 ether));
-        submit(again);
-
-        vm.prank(seq);
-        gov.postBond{value: 10 ether}();
-        submit(again);
-        assertEq(gov.batchCount(), 1);
-    }
-
-    // Fraud: links
-
-    function test_link_badStartBadEndAndBrokenChain() public {
-        funded(alice, 10 ether);
-        Step memory t1 = stepTransfer(alice, bob, 1 ether);
-        Step memory t2 = stepTransfer(alice, bob, 1 ether);
-        Step memory t3 = stepTransfer(alice, bob, 1 ether);
-
-        uint256 snap = vm.snapshotState();
-        t2.pre = keccak256("gap");
-        Built memory b = build(three(t1, t2, t3), 1);
-        submit(b);
-        gov.challengeLink(1, Fraud.LINK_GAP, opening(b, t1, 0), opening(b, t2, 1));
-        assertEq(gov.batchCount(), 1);
-
-        vm.revertToState(snap);
-        t2.pre = t1.post;
-        Built memory honest = build(three(t1, t2, t3), 1);
-        honest.header.postRoot = keccak256("end");
-        honest.signature = signHeader(honest.header);
-        submit(honest);
-        gov.challengeLink(1, Fraud.LINK_END, opening(honest, t3, 2), opening(honest, t3, 2));
-        assertEq(gov.batchCount(), 1);
-    }
-
-    function test_link_emptyLeafInsideTxCount() public {
-        funded(alice, 10 ether);
-        Step memory t1 = stepTransfer(alice, bob, 1 ether);
-        Built memory b = build(one(t1), 1);
-        // Claim two transitions while committing only one leaf.
-        b.header.txCount = 2;
-        bytes32[] memory leaves = new bytes32[](2);
-        leaves[0] = b.leaves[0];
-        b.header.transitionsRoot = Hashing.transitionsRootOf(leaves);
-        b.header.postRoot = t1.post;
-        b.signature = signHeader(b.header);
-        submit(b);
-
-        Opening memory empty = Opening(1, 0, 0, 0, leafProof(leaves, 1));
+        Opening memory empty = Opening(2, 0, 0, 0, address(0), 0, leafProof(b.leaves, 2));
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.EMPTY_LEAF, 10 ether);
+        vm.prank(challenger);
         gov.challengeLink(1, Fraud.LINK_EMPTY, empty, empty);
-        assertEq(gov.batchCount(), 1);
     }
 
-    function test_link_honestBatchHasNoBrokenLink() public {
-        funded(alice, 10 ether);
-        Step memory t1 = stepTransfer(alice, bob, 1 ether);
-        Step memory t2 = stepTransfer(alice, bob, 1 ether);
-        Built memory b = build(two(t1, t2), 1);
-        submit(b);
-        (uint8 gap, uint8 start) = (Fraud.LINK_GAP, Fraud.LINK_START);
-        vm.expectRevert(ExitGovernor.NoFraud.selector);
-        gov.challengeLink(1, gap, opening(b, t1, 0), opening(b, t2, 1));
-        vm.expectRevert(ExitGovernor.NoFraud.selector);
-        gov.challengeLink(1, start, opening(b, t1, 0), opening(b, t1, 0));
-    }
-
-    // Fraud: data and reveals
-
-    function test_data_mismatchIsFraud() public {
-        funded(alice, 10 ether);
-        Step memory t1 = stepTransfer(alice, bob, 1 ether);
-        Built memory b = build(one(t1), 1);
-        PlainTransition[] memory p = abi.decode(b.plaintext, (PlainTransition[]));
-        p[0].amount = 9 ether;
-        b.plaintext = abi.encode(p);
-        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v1", b.salt, b.plaintext));
+    function test_data_aPlaintextThatDoesNotRebuildTheTransitions() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Built memory b = build(one(stepTransfer(alice, bob, 1 ether)));
+        b.plaintext = abi.encode(new PlainTransition[](0));
+        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v2", b.salt, b.plaintext));
         b.signature = signHeader(b.header);
         submit(b);
-
-        gov.challengeData(1, b.salt, b.plaintext);
-        assertEq(gov.batchCount(), 1);
-    }
-
-    function test_data_undecodablePlaintextIsFraud() public {
-        funded(alice, 10 ether);
-        Built memory b = build(one(stepTransfer(alice, bob, 1 ether)), 1);
-        b.plaintext = "not abi";
-        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v1", b.salt, b.plaintext));
-        b.signature = signHeader(b.header);
-        submit(b);
-
-        gov.challengeData{gas: 5_000_000}(1, b.salt, b.plaintext);
-        assertEq(gov.batchCount(), 1);
-    }
-
-    function test_data_honestPlaintextIsNotFraud() public {
-        funded(alice, 10 ether);
-        Built memory b = build(two(stepTransfer(alice, bob, 1 ether), stepExit(alice, 2 ether)), 1);
-        submit(b);
-        vm.expectRevert(ExitGovernor.NoFraud.selector);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.DATA_MISMATCH, 10 ether);
+        vm.prank(challenger);
         gov.challengeData(1, b.salt, b.plaintext);
     }
 
-    function test_reveal_unavailableDataBlocksFinalityUntilRevealed() public {
-        funded(alice, 10 ether);
-        Built memory b = build(one(stepExit(alice, 1 ether)), 1);
+    function test_data_anHonestPlaintextAndAWrongOne() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Built memory b = build(two(stepTransfer(alice, bob, 1 ether), stepExit(bob, dave, 0.5 ether)));
         submit(b);
-        alarm(w1, 1, gov.REASON_DATA_UNAVAILABLE());
+        vm.expectRevert(ExitGovernor.NoFraud.selector);
+        gov.challengeData(1, b.salt, b.plaintext);
+        bytes memory other = abi.encode(new PlainTransition[](0));
+        vm.expectRevert(ExitGovernor.PlaintextMismatch.selector);
+        gov.challengeData(1, b.salt, other);
+    }
 
-        settle();
-        assertTrue(gov.isFinal(0));
+    // Data availability
+
+    function test_reveal_anUnreadableBatchMustBeRevealed() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Built memory b = build(one(stepTransfer(alice, bob, 1 ether)));
+        submit(b);
+        alarm(w2, 1, gov.REASON_DATA_UNAVAILABLE());
+        assertEq(gov.getBatch(1).revealDeadline, block.timestamp + 1800);
+        assertEq(gov.blockedFrom(), 1);
+
+        vm.warp(block.timestamp + 86400);
         assertFalse(gov.isFinal(1));
         gov.revealPlaintext(1, b.salt, b.plaintext);
+        assertEq(gov.blockedFrom(), type(uint64).max);
         assertTrue(gov.isFinal(1));
     }
 
-    function test_reveal_overdueRevealRejectsTheBatch() public {
-        funded(alice, 10 ether);
-        Built memory b = build(one(stepExit(alice, 1 ether)), 1);
-        submit(b);
-        alarm(w1, 1, gov.REASON_DATA_UNAVAILABLE());
-
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoRevealPending.selector, uint64(1)));
+    function test_reveal_anUnansweredDemandRejectsTheBatch() public {
+        fundedAndFinal(2 ether, 1 ether);
+        submit(build(one(stepTransfer(alice, bob, 1 ether))));
+        alarm(w2, 1, gov.REASON_DATA_UNAVAILABLE());
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoRevealPending.selector, 1));
         gov.rejectUnrevealed(1);
-
-        vm.warp(block.timestamp + gov.revealWindow() + 1);
+        vm.warp(block.timestamp + 1801);
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchRejected(1, address(this), Fraud.UNREVEALED, 10 ether);
         gov.rejectUnrevealed(1);
-        assertEq(gov.batchCount(), 1);
+    }
+
+    function test_reveal_anAttestedBatchCannotBeForcedOpen() public {
+        fundedAndFinal(2 ether, 1 ether);
+        submit(build(one(stepTransfer(alice, bob, 1 ether))));
+        attestAs(w1, 1);
+        alarm(w2, 1, gov.REASON_DATA_UNAVAILABLE());
+        assertEq(gov.getBatch(1).revealDeadline, 0);
         assertEq(gov.blockedFrom(), type(uint64).max);
+        assertGt(gov.frozenUntil(), block.timestamp);
     }
 
-    // Budget
+    // Watchers and the budget
 
-    function test_budget_capacityAndRefill() public {
-        funded(alice, 100 ether);
-        (uint256 available, uint256 capacity, uint256 perHour) = gov.budgetNow();
-        assertEq(capacity, 2 ether);
-        assertEq(perHour, 20 ether);
-        assertEq(available, 0);
-        vm.warp(block.timestamp + 3 minutes); // 1 QOR of refill
-        (available,,) = gov.budgetNow();
-        assertEq(available, 1 ether);
+    function test_freeze_stopsPayoutsUntilEveryWatcherResumes() public {
+        fundedAndFinal(5 ether, 1 ether);
+        Step memory e = stepExit(alice, dave, 1 ether);
+        Built memory b = build(one(e));
+        submit(b);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
+        gov.claimPayout(1, opening(b, e, 0));
+
+        alarm(w1, 0, gov.REASON_MANUAL());
+        vm.expectRevert(abi.encodeWithSelector(Governor.PayoutsFrozen.selector, block.timestamp + 21600));
+        gov.processQueue(10);
+
+        address[] memory one_ = new address[](1);
+        one_[0] = w1;
+        bytes[] memory pks = new bytes[](1);
+        pks[0] = pk(w1);
+        bytes[] memory sigs = new bytes[](1);
+        sigs[0] = sign(w1, Texts.resume(address(gov), w1, gov.freezeCount()));
+        vm.expectRevert(Governor.BadQuorum.selector);
+        gov.resume(one_, pks, sigs);
+
+        quorumResume();
+        drain();
+        assertEq(dave.balance, 1 ether);
+    }
+
+    function test_alarm_refusesAReplayedSequence() public {
+        alarm(w1, 0, gov.REASON_MANUAL());
+        bytes memory key = pk(w1);
+        bytes memory sig = sign(w1, Texts.alarm(address(gov), w1, 0, 3, 0));
+        vm.expectRevert(abi.encodeWithSelector(Governor.BadSequence.selector, 1));
+        gov.raiseAlarm(w1, 0, 3, 0, key, sig);
+    }
+
+    function test_veto_dropsAQueuedClaimWhileFrozen() public {
+        fundedAndFinal(5 ether, 1 ether);
+        Step memory e = stepExit(alice, dave, 1 ether);
+        Built memory b = build(one(e));
+        submit(b);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
+        uint256 id = gov.claimPayout(1, opening(b, e, 0));
+        alarm(w2, 1, gov.REASON_INVARIANT());
+        quorumVeto(id);
+        quorumResume();
+        drain();
+        assertEq(dave.balance, 0);
+        assertEq(gov.escrow(), 6 ether);
+    }
+
+    function test_budget_paysNoFasterThanTheBucket() public {
+        fundedAndFinal(50 ether, 50 ether);
+        Step memory e = stepExit(alice, dave, 10 ether);
+        Built memory b = build(one(e));
+        submit(b);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
+        gov.claimPayout(1, opening(b, e, 0));
+
         vm.warp(block.timestamp + 1 days);
-        (available,,) = gov.budgetNow();
-        assertEq(available, 2 ether);
+        assertEq(gov.processQueue(10), 2 ether);
+        assertEq(gov.processQueue(10), 0);
+        vm.warp(block.timestamp + 3 minutes);
+        assertEq(gov.processQueue(10), 0.98 ether);
     }
-}
 
-library FakeSign {
-    function withPrefix(bytes memory pubkey, bytes memory prefix, bytes memory text) internal pure returns (bytes memory sig) {
-        sig = new bytes(4627);
-        bytes32 tag = keccak256(abi.encodePacked(keccak256(pubkey), keccak256(bytes.concat(prefix, text))));
-        assembly {
-            mstore(add(sig, 32), tag)
+    function test_budget_aRefusedPayoutIsCreditedAndTheQueueMoves() public {
+        fundedAndFinal(5 ether, 5 ether);
+        Refuser r = new Refuser(gov);
+        Step memory first = stepExit(alice, address(r), 0.1 ether);
+        Step memory second = stepExit(bob, dave, 0.1 ether);
+        Built memory b = build(two(first, second));
+        submit(b);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
+        gov.claimPayout(1, opening(b, first, 0));
+        gov.claimPayout(1, opening(b, second, 1));
+        drain();
+        assertEq(gov.owed(address(r)), 0.1 ether);
+        assertEq(dave.balance, 0.1 ether);
+        r.setAccept(true);
+        r.pull();
+        assertEq(address(r).balance, 0.1 ether);
+    }
+
+    // The escape hatch
+
+    function test_hatch_staysShutWhileTheSequencerKeepsUp() public {
+        fundedAndFinal(2 ether, 1 ether);
+        vm.expectRevert(ExitGovernor.HatchNotDue.selector);
+        gov.openHatch();
+        forceExitAs(alice, dave, 1 ether, 0);
+        vm.warp(block.timestamp + 7199);
+        vm.expectRevert(ExitGovernor.HatchNotDue.selector);
+        gov.openHatch();
+    }
+
+    function test_hatch_waitsForTheLastBatchToBeFinal() public {
+        fundedAndFinal(2 ether, 1 ether);
+        submit(build(one(stepTransfer(alice, bob, 1 ether))));
+        forceExitAs(alice, dave, 0.5 ether, 1);
+        vm.warp(block.timestamp + 7200);
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotFinal.selector, 1));
+        gov.openHatch();
+        vm.warp(block.timestamp + 86400);
+        gov.openHatch();
+        assertTrue(gov.hatchOpen());
+    }
+
+    function test_hatch_everyBalanceLeavesThroughTheBudget() public {
+        fundedAndFinal(2 ether, 1 ether);
+        Step memory t = stepTransfer(alice, bob, 0.5 ether);
+        Step memory e = stepExit(bob, dave, 0.2 ether);
+        Built memory b = build(two(t, e));
+        submit(b);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
+
+        uint64 k = depositAs(carol, 1 ether);
+        forceExitAs(alice, dave, 1 ether, 1);
+        vm.warp(block.timestamp + 7200);
+        gov.openHatch();
+        assertEq(gov.hatchRoot(), accountsRoot());
+        assertEq(gov.hatchInboxEnd(), k);
+
+        _refusedAfterTheHatch(b);
+
+        AccountProof memory pa = proofOf(alice);
+        AccountProof memory pb = proofOf(bob);
+        uint256 aliceBefore = alice.balance;
+        uint256 bobBefore = bob.balance;
+        uint256 carolBefore = carol.balance;
+        gov.hatchExit(alice, pa.balance, pa.nonce, pa.siblings);
+        vm.expectRevert(Governor.NothingToClaim.selector);
+        gov.hatchExit(alice, pa.balance, pa.nonce, pa.siblings);
+        vm.expectRevert(ExitGovernor.ProofMismatch.selector);
+        gov.hatchExit(bob, pb.balance + 1 ether, pb.nonce, pb.siblings);
+        gov.hatchExit(bob, pb.balance, pb.nonce, pb.siblings);
+
+        gov.refundDeposit(k);
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoSuchEntry.selector, 0));
+        gov.refundDeposit(0);
+        vm.expectRevert(Governor.NothingToClaim.selector);
+        gov.refundDeposit(k + 1);
+
+        gov.claimPayout(1, opening(b, e, 1));
+        drain();
+        assertEq(alice.balance - aliceBefore, 1.5 ether);
+        assertEq(bob.balance - bobBefore, 1.3 ether);
+        assertEq(carol.balance - carolBefore, 1 ether);
+        assertEq(dave.balance, 0.2 ether);
+        assertEq(gov.escrow(), 0);
+    }
+
+    // Helpers
+
+    function _refusedAfterTheHatch(Built memory b) internal {
+        vm.prank(alice);
+        vm.expectRevert(ExitGovernor.HatchIsOpen.selector);
+        gov.deposit{value: 1 ether}();
+
+        bytes memory key = pk(alice);
+        bytes memory sig = sign(alice, exitText(alice, dave, 0.5 ether, 1));
+        vm.expectRevert(ExitGovernor.HatchIsOpen.selector);
+        gov.forceExit(alice, dave, 0.5 ether, 1, key, sig);
+
+        bytes memory seqKey = pk(seq);
+        vm.expectRevert(ExitGovernor.HatchIsOpen.selector);
+        gov.submitBatch(b.header, seqKey, b.signature, b.sealedPayload);
+
+        bytes memory w1Key = pk(w1);
+        vm.expectRevert(ExitGovernor.HatchIsOpen.selector);
+        gov.attest(2, w1, w1Key, sig);
+    }
+
+    function four(Step memory a, Step memory b, Step memory c, Step memory d) internal pure returns (Step[] memory s) {
+        s = new Step[](4);
+        (s[0], s[1], s[2], s[3]) = (a, b, c, d);
+    }
+
+    /// Recompute the transitions root and the signature from edited leaves, keeping the header's state.
+    function relink(Built memory b) internal view {
+        b.header.transitionsRoot = Hashing.transitionsRootOf(b.leaves);
+        b.signature = signHeader(b.header);
+    }
+
+
+    function drain() internal {
+        for (uint256 i; i < 400 && gov.queueHead() < gov.claimCount(); ++i) {
+            vm.warp(block.timestamp + 10 minutes);
+            gov.processQueue(16);
         }
+        assertEq(gov.queueHead(), gov.claimCount());
     }
 }

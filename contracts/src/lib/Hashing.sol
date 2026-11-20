@@ -1,24 +1,27 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-/// @notice State tree, transaction and transition hashes (SPEC.md sections 5 to 7).
+/// @notice Account tree, state, transaction and transition hashes (SPEC.md sections 5 to 8).
 library Hashing {
     uint256 internal constant SMT_DEPTH = 160;
 
     uint8 internal constant KIND_DEPOSIT = 1;
     uint8 internal constant KIND_TRANSFER = 2;
     uint8 internal constant KIND_EXIT = 3;
+    uint8 internal constant KIND_FORCED_EXIT = 4;
+
+    bytes32 internal constant GENESIS = keccak256(abi.encodePacked("EG.state.v2", bytes32(0), uint256(0), uint256(0)));
 
     error BadProofLength(uint256 expected, uint256 got);
 
     /// @dev The empty account hashes to 0, so the empty tree has root 0.
-    function accountLeaf(address account, uint256 balance, uint64 nonce, uint256 exitTotal)
-        internal
-        pure
-        returns (bytes32)
-    {
-        if (balance == 0 && nonce == 0 && exitTotal == 0) return bytes32(0);
-        return keccak256(abi.encodePacked("EG.acct.v1", account, balance, nonce, exitTotal));
+    function accountLeaf(address account, uint256 balance, uint64 nonce) internal pure returns (bytes32) {
+        if (balance == 0 && nonce == 0) return bytes32(0);
+        return keccak256(abi.encodePacked("EG.acct.v2", account, balance, nonce));
+    }
+
+    function state(bytes32 root, uint256 supply, uint256 exited) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked("EG.state.v2", root, supply, exited));
     }
 
     function pair(bytes32 a, bytes32 b) internal pure returns (bytes32 h) {
@@ -34,7 +37,7 @@ library Hashing {
     }
 
     /// @param siblings 160 siblings, leaf level first.
-    function stateRoot(address account, bytes32 leaf, bytes32[] calldata siblings)
+    function accountsRoot(address account, bytes32 leaf, bytes32[] calldata siblings)
         internal
         pure
         returns (bytes32 node)
@@ -47,20 +50,23 @@ library Hashing {
         }
     }
 
-    function depositTxHash(uint64 depositIndex, address to, uint256 amount) internal pure returns (bytes32) {
-        return keccak256(abi.encodePacked("EG.dep.v1", depositIndex, to, amount));
+    function inboxTxHash(uint64 inboxIndex) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked("EG.in.v2", inboxIndex));
     }
 
     function userTxHash(bytes memory text, bytes memory signature) internal pure returns (bytes32) {
-        return keccak256(abi.encodePacked("EG.utx.v1", keccak256(text), keccak256(signature)));
+        return keccak256(abi.encodePacked("EG.utx.v2", keccak256(text), keccak256(signature)));
     }
 
-    function transitionLeaf(uint32 index, bytes32 txHash, bytes32 preRoot, bytes32 postRoot)
-        internal
-        pure
-        returns (bytes32)
-    {
-        return keccak256(abi.encodePacked("EG.tr.v1", index, txHash, preRoot, postRoot));
+    function transitionLeaf(
+        uint32 index,
+        bytes32 txHash,
+        bytes32 preState,
+        bytes32 postState,
+        address payTo,
+        uint256 payAmount
+    ) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked("EG.tr.v2", index, txHash, preState, postState, payTo, payAmount));
     }
 
     /// @dev ceil(log2(n)); 0 for n <= 1.

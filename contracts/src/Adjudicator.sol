@@ -5,15 +5,36 @@ import {PQC} from "./lib/PQC.sol";
 import {Texts} from "./lib/Texts.sol";
 import {Hashing} from "./lib/Hashing.sol";
 import {
-    AccountProof, BatchView, Fraud, Opening, PlainTransition, TransitionContext, TxBody
+    AccountProof,
+    BatchHeader,
+    BatchView,
+    Fraud,
+    InboxView,
+    Opening,
+    PlainTransition,
+    StateOpening,
+    TransitionContext,
+    TxBody
 } from "./Types.sol";
 
 /// @title Adjudicator
-/// @notice Stateless fraud checks for ExitGovernor batches (SPEC.md section 9). Each check
-/// returns a Fraud code, or 0 when the batch holds up. Mistakes in the challenger's own data
-/// revert, so they can never count against the sequencer.
+/// @notice Stateless checks for ExitGovernor: fraud checks on batches (SPEC.md section 10), and the
+/// signature checks on batch, attestation and exit texts, kept here so the governor stays under
+/// the contract size limit. Each fraud check returns a Fraud code, or 0 when the batch holds up.
+/// Mistakes in the challenger's own data revert, so they can never count against the sequencer.
+/// The caller checks that each public key is the signer's bound key.
 contract Adjudicator {
     uint256 internal constant UQOR = 1e12;
+
+    /// @dev The state and payout a transition must produce, or the fraud that rules it out.
+    struct Outcome {
+        uint8 fraud;
+        bytes32 accountsRoot;
+        uint256 supply;
+        uint256 exited;
+        address payTo;
+        uint256 payAmount;
+    }
 
     error BadOpening();
     error BodyMismatch();
@@ -22,12 +43,16 @@ contract Adjudicator {
     error OutOfGas();
 
     /// @notice Re-execute one transition.
-    /// @param first Deposit: recipient against the pre root. Transfer or exit: sender against the pre root.
-    /// @param second Transfer: recipient against the root after the sender's update. Unused otherwise.
+    /// @param pre, post What the transition's pre- and post-state digests commit to.
+    /// @param first Deposit or forced exit: the inbox entry's account against the pre-state.
+    /// Transfer or exit: the sender against the pre-state.
+    /// @param second Transfer: the recipient against the root after the sender's update. Unused otherwise.
     /// @param pubkey The sender's bound ML-DSA-87 key, for transfers and exits.
     function checkTransition(
         TransitionContext calldata ctx,
         Opening calldata t,
+        StateOpening calldata pre,
+        StateOpening calldata post,
         TxBody calldata txb,
         AccountProof calldata first,
         AccountProof calldata second,
@@ -35,65 +60,33 @@ contract Adjudicator {
     ) external view returns (uint8) {
         BatchView calldata bt = ctx.batch;
         _checkOpening(bt, t);
-        uint64 nDep = bt.depositsEnd - bt.depositsStart;
+        if (
+            Hashing.state(pre.accountsRoot, pre.supply, pre.exited) != t.preState
+                || Hashing.state(post.accountsRoot, post.supply, post.exited) != t.postState
+        ) revert BadOpening();
 
-        if (txb.kind == Hashing.KIND_DEPOSIT) {
-            if (Hashing.depositTxHash(txb.depositIndex, txb.to, txb.amount) != t.txHash) revert BodyMismatch();
-            if (t.index >= nDep || txb.depositIndex != bt.depositsStart + t.index) return Fraud.INVALID_TX;
-            if (ctx.depositTo != txb.to || ctx.depositAmount != txb.amount) return Fraud.INVALID_TX;
-            _requireLeaf(first, txb.to, t.preRoot);
-            if (first.balance > type(uint256).max - txb.amount) return Fraud.INVALID_TX;
-            bytes32 post = Hashing.stateRoot(
-                txb.to,
-                Hashing.accountLeaf(txb.to, first.balance + txb.amount, first.nonce, first.exitTotal),
-                first.siblings
-            );
-            return post == t.postRoot ? Fraud.NONE : Fraud.WRONG_POST_ROOT;
+        Outcome memory o;
+        if (txb.kind == Hashing.KIND_DEPOSIT || txb.kind == Hashing.KIND_FORCED_EXIT) {
+            if (Hashing.inboxTxHash(txb.inboxIndex) != t.txHash) revert BodyMismatch();
+            if (t.index >= bt.inboxEnd - bt.inboxStart || txb.inboxIndex != bt.inboxStart + t.index) {
+                return Fraud.INVALID_TX;
+            }
+            o = _inbox(ctx.entry, pre, first);
+        } else if (txb.kind == Hashing.KIND_TRANSFER || txb.kind == Hashing.KIND_EXIT) {
+            o = _user(ctx, t, pre, txb, first, second, pubkey);
+        } else {
+            revert BodyMismatch();
         }
 
-        if (txb.kind != Hashing.KIND_TRANSFER && txb.kind != Hashing.KIND_EXIT) revert BodyMismatch();
-        bytes memory text = txb.kind == Hashing.KIND_TRANSFER
-            ? Texts.transfer(ctx.rollup, txb.from, txb.to, txb.amount, txb.nonce)
-            : Texts.exit(ctx.rollup, txb.from, txb.amount, txb.nonce);
-        if (Hashing.userTxHash(text, txb.signature) != t.txHash) revert BodyMismatch();
-
-        if (t.index < nDep || txb.amount == 0 || txb.amount % UQOR != 0) return Fraud.INVALID_TX;
-        if (txb.kind == Hashing.KIND_TRANSFER && (txb.to == txb.from || txb.to == address(0))) {
-            return Fraud.INVALID_TX;
+        if (o.fraud != Fraud.NONE) return o.fraud;
+        if (o.accountsRoot != post.accountsRoot || o.supply != post.supply || o.exited != post.exited) {
+            return Fraud.WRONG_POST_STATE;
         }
-
-        _requireLeaf(first, txb.from, t.preRoot);
-        if (txb.nonce != first.nonce || txb.amount > first.balance || first.nonce == type(uint64).max) {
-            return Fraud.INVALID_TX;
-        }
-        uint256 exitTotal = first.exitTotal;
-        if (txb.kind == Hashing.KIND_EXIT) {
-            if (exitTotal > type(uint256).max - txb.amount) return Fraud.INVALID_TX;
-            exitTotal += txb.amount;
-        }
-
-        if (ctx.senderKeyHash == 0) return Fraud.INVALID_TX;
-        if (keccak256(pubkey) != ctx.senderKeyHash) revert WrongKey(txb.from);
-        if (!PQC.verify(pubkey, txb.signature, bytes.concat(ctx.signingPrefix, text))) return Fraud.INVALID_TX;
-
-        bytes32 root = Hashing.stateRoot(
-            txb.from,
-            Hashing.accountLeaf(txb.from, first.balance - txb.amount, first.nonce + 1, exitTotal),
-            first.siblings
-        );
-        if (txb.kind == Hashing.KIND_TRANSFER) {
-            _requireLeaf(second, txb.to, root);
-            if (second.balance > type(uint256).max - txb.amount) return Fraud.INVALID_TX;
-            root = Hashing.stateRoot(
-                txb.to,
-                Hashing.accountLeaf(txb.to, second.balance + txb.amount, second.nonce, second.exitTotal),
-                second.siblings
-            );
-        }
-        return root == t.postRoot ? Fraud.NONE : Fraud.WRONG_POST_ROOT;
+        if (o.payTo != t.payTo || o.payAmount != t.payAmount) return Fraud.WRONG_PAYOUT;
+        return Fraud.NONE;
     }
 
-    /// @notice Do the transitions chain from prevRoot to postRoot, with no empty leaf inside txCount?
+    /// @notice Do the transitions chain from prevState to postState, with no empty leaf inside txCount?
     function checkLink(BatchView calldata bt, uint8 kind, Opening calldata x, Opening calldata y)
         external
         pure
@@ -102,18 +95,18 @@ contract Adjudicator {
         if (kind == Fraud.LINK_START) {
             _checkOpening(bt, x);
             if (x.index != 0) revert BadOpening();
-            return x.preRoot == bt.prevRoot ? Fraud.NONE : Fraud.BAD_START;
+            return x.preState == bt.prevState ? Fraud.NONE : Fraud.BAD_START;
         }
         if (kind == Fraud.LINK_END) {
             _checkOpening(bt, x);
             if (x.index != bt.txCount - 1) revert BadOpening();
-            return x.postRoot == bt.postRoot ? Fraud.NONE : Fraud.BAD_END;
+            return x.postState == bt.postState ? Fraud.NONE : Fraud.BAD_END;
         }
         if (kind == Fraud.LINK_GAP) {
             _checkOpening(bt, x);
             _checkOpening(bt, y);
             if (y.index != x.index + 1) revert BadOpening();
-            return y.preRoot == x.postRoot ? Fraud.NONE : Fraud.BROKEN_CHAIN;
+            return y.preState == x.postState ? Fraud.NONE : Fraud.BROKEN_CHAIN;
         }
         if (kind == Fraud.LINK_EMPTY) {
             if (x.index >= bt.txCount) revert BadOpening();
@@ -132,20 +125,23 @@ contract Adjudicator {
         try this.decodePlaintext(plaintext) returns (PlainTransition[] memory ts) {
             if (ts.length != bt.txCount) return Fraud.DATA_MISMATCH;
             bytes32[] memory leaves = new bytes32[](ts.length);
+            bytes32 pre = bt.prevState;
             for (uint256 i; i < ts.length; ++i) {
                 PlainTransition memory p = ts[i];
                 bytes32 h;
-                if (p.kind == Hashing.KIND_DEPOSIT) {
-                    h = Hashing.depositTxHash(p.depositIndex, p.to, p.amount);
+                if (p.kind == Hashing.KIND_DEPOSIT || p.kind == Hashing.KIND_FORCED_EXIT) {
+                    h = Hashing.inboxTxHash(p.inboxIndex);
                 } else if (p.kind == Hashing.KIND_TRANSFER) {
                     h = Hashing.userTxHash(Texts.transfer(rollup, p.from, p.to, p.amount, p.nonce), p.signature);
                 } else if (p.kind == Hashing.KIND_EXIT) {
-                    h = Hashing.userTxHash(Texts.exit(rollup, p.from, p.amount, p.nonce), p.signature);
+                    h = Hashing.userTxHash(Texts.exit(rollup, p.from, p.to, p.amount, p.nonce), p.signature);
                 } else {
                     return Fraud.DATA_MISMATCH;
                 }
+                bytes32 post = Hashing.state(p.accountsRoot, p.supply, p.exited);
                 // forge-lint: disable-next-line(unsafe-typecast)
-                leaves[i] = Hashing.transitionLeaf(uint32(i), h, p.preRoot, p.postRoot); // i < txCount
+                leaves[i] = Hashing.transitionLeaf(uint32(i), h, pre, post, p.payTo, p.payAmount); // i < txCount
+                pre = post;
             }
             return Hashing.transitionsRootOf(leaves) == bt.transitionsRoot ? Fraud.NONE : Fraud.DATA_MISMATCH;
         } catch {
@@ -160,15 +156,161 @@ contract Adjudicator {
         return abi.decode(plaintext, (PlainTransition[]));
     }
 
+    /// @notice The transitions root an opening proves, or 0 when the opening is out of range.
+    function openingRoot(Opening calldata t, uint32 txCount) external pure returns (bytes32) {
+        if (t.index >= txCount) return bytes32(0);
+        bytes32 leaf = Hashing.transitionLeaf(t.index, t.txHash, t.preState, t.postState, t.payTo, t.payAmount);
+        return Hashing.transitionsRoot(leaf, t.index, t.proof, txCount);
+    }
+
+    function accountsRootOf(address account, uint256 balance, uint64 nonce, bytes32[] calldata siblings)
+        external
+        pure
+        returns (bytes32)
+    {
+        return Hashing.accountsRoot(account, Hashing.accountLeaf(account, balance, nonce), siblings);
+    }
+
+    function batchSigned(
+        bytes calldata prefix,
+        address rollup,
+        BatchHeader calldata h,
+        bytes calldata pubkey,
+        bytes calldata signature
+    ) external view returns (bool) {
+        return PQC.verify(pubkey, signature, bytes.concat(prefix, Texts.batch(rollup, h)));
+    }
+
+    function exitSigned(
+        bytes calldata prefix,
+        address rollup,
+        address from,
+        address to,
+        uint256 amount,
+        uint64 nonce,
+        bytes calldata pubkey,
+        bytes calldata signature
+    ) external view returns (bool) {
+        return PQC.verify(pubkey, signature, bytes.concat(prefix, Texts.exit(rollup, from, to, amount, nonce)));
+    }
+
+    function attestSigned(
+        bytes calldata prefix,
+        address rollup,
+        address signer,
+        uint256 batchIndex,
+        bytes32 postState,
+        bytes32 dataHash,
+        bytes calldata pubkey,
+        bytes calldata signature
+    ) external view returns (bool) {
+        bytes memory text = Texts.attest(rollup, signer, batchIndex, postState, dataHash);
+        return PQC.verify(pubkey, signature, bytes.concat(prefix, text));
+    }
+
+    /// @dev A deposit always credits its account. A forced exit takes effect only when its nonce
+    /// and the balance allow; otherwise nothing changes.
+    function _inbox(InboxView calldata e, StateOpening calldata pre, AccountProof calldata first)
+        internal
+        pure
+        returns (Outcome memory o)
+    {
+        _requireLeaf(first, e.account, pre.accountsRoot);
+        o.supply = pre.supply;
+        o.exited = pre.exited;
+        if (e.kind == Hashing.KIND_DEPOSIT) {
+            if (first.balance > type(uint256).max - e.amount || pre.supply > type(uint256).max - e.amount) {
+                o.fraud = Fraud.INVALID_TX;
+                return o;
+            }
+            o.accountsRoot = Hashing.accountsRoot(
+                e.account, Hashing.accountLeaf(e.account, first.balance + e.amount, first.nonce), first.siblings
+            );
+            o.supply += e.amount;
+            return o;
+        }
+        if (e.kind != Hashing.KIND_FORCED_EXIT) revert BodyMismatch();
+        if (e.nonce != first.nonce || e.amount > first.balance || first.nonce == type(uint64).max) {
+            o.accountsRoot = pre.accountsRoot;
+            return o;
+        }
+        if (pre.supply < e.amount) {
+            o.fraud = Fraud.WRONG_POST_STATE;
+            return o;
+        }
+        o.accountsRoot = Hashing.accountsRoot(
+            e.account, Hashing.accountLeaf(e.account, first.balance - e.amount, first.nonce + 1), first.siblings
+        );
+        o.supply -= e.amount;
+        o.exited += e.amount;
+        o.payTo = e.to;
+        o.payAmount = e.amount;
+    }
+
+    function _user(
+        TransitionContext calldata ctx,
+        Opening calldata t,
+        StateOpening calldata pre,
+        TxBody calldata txb,
+        AccountProof calldata first,
+        AccountProof calldata second,
+        bytes calldata pubkey
+    ) internal view returns (Outcome memory o) {
+        bool isTransfer = txb.kind == Hashing.KIND_TRANSFER;
+        bytes memory text = isTransfer
+            ? Texts.transfer(ctx.rollup, txb.from, txb.to, txb.amount, txb.nonce)
+            : Texts.exit(ctx.rollup, txb.from, txb.to, txb.amount, txb.nonce);
+        if (Hashing.userTxHash(text, txb.signature) != t.txHash) revert BodyMismatch();
+
+        o.fraud = Fraud.INVALID_TX;
+        if (t.index < ctx.batch.inboxEnd - ctx.batch.inboxStart || txb.amount % UQOR != 0 || txb.to == address(0)) {
+            return o;
+        }
+        if (isTransfer ? (txb.amount == 0 || txb.to == txb.from) : txb.amount < ctx.minExit) return o;
+
+        _requireLeaf(first, txb.from, pre.accountsRoot);
+        if (txb.nonce != first.nonce || txb.amount > first.balance || first.nonce == type(uint64).max) return o;
+        if (ctx.senderKeyHash == 0) return o;
+        if (keccak256(pubkey) != ctx.senderKeyHash) revert WrongKey(txb.from);
+        if (!PQC.verify(pubkey, txb.signature, bytes.concat(ctx.signingPrefix, text))) return o;
+        o.fraud = Fraud.NONE;
+
+        bytes32 root = Hashing.accountsRoot(
+            txb.from, Hashing.accountLeaf(txb.from, first.balance - txb.amount, first.nonce + 1), first.siblings
+        );
+        o.supply = pre.supply;
+        o.exited = pre.exited;
+        if (isTransfer) {
+            _requireLeaf(second, txb.to, root);
+            if (second.balance > type(uint256).max - txb.amount) {
+                o.fraud = Fraud.INVALID_TX;
+                return o;
+            }
+            o.accountsRoot = Hashing.accountsRoot(
+                txb.to, Hashing.accountLeaf(txb.to, second.balance + txb.amount, second.nonce), second.siblings
+            );
+            return o;
+        }
+        if (pre.supply < txb.amount) {
+            o.fraud = Fraud.WRONG_POST_STATE;
+            return o;
+        }
+        o.accountsRoot = root;
+        o.supply -= txb.amount;
+        o.exited += txb.amount;
+        o.payTo = txb.to;
+        o.payAmount = txb.amount;
+    }
+
     function _checkOpening(BatchView calldata bt, Opening calldata t) internal pure {
         if (t.index >= bt.txCount) revert BadOpening();
-        bytes32 leaf = Hashing.transitionLeaf(t.index, t.txHash, t.preRoot, t.postRoot);
+        bytes32 leaf = Hashing.transitionLeaf(t.index, t.txHash, t.preState, t.postState, t.payTo, t.payAmount);
         if (Hashing.transitionsRoot(leaf, t.index, t.proof, bt.txCount) != bt.transitionsRoot) revert BadOpening();
     }
 
     function _requireLeaf(AccountProof calldata p, address expected, bytes32 root) internal pure {
         if (p.account != expected) revert ProofMismatch();
-        bytes32 leaf = Hashing.accountLeaf(p.account, p.balance, p.nonce, p.exitTotal);
-        if (Hashing.stateRoot(p.account, leaf, p.siblings) != root) revert ProofMismatch();
+        bytes32 leaf = Hashing.accountLeaf(p.account, p.balance, p.nonce);
+        if (Hashing.accountsRoot(p.account, leaf, p.siblings) != root) revert ProofMismatch();
     }
 }

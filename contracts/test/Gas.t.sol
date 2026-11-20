@@ -3,7 +3,8 @@ pragma solidity ^0.8.28;
 
 import {console} from "forge-std/Test.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
-import {PlainTransition} from "../src/Types.sol";
+import {AccountProof, Opening, PlainTransition} from "../src/Types.sol";
+import {Texts} from "../src/lib/Texts.sol";
 import {Harness} from "./utils/Harness.sol";
 
 /// The diana RPC caps eth_call and eth_estimateGas at 5,000,000 gas
@@ -16,16 +17,21 @@ contract GasTest is Harness {
     uint256 constant RECIPIENTS = 3; // two watchers and the auditor
     uint256 constant REAL_VERIFY = 100_000;
 
+    function setUp() public override {
+        super.setUp();
+        ExitGovernor.Config memory c = config();
+        c.maxTxsPerBatch = 16;
+        gov = new ExitGovernor{value: 10 ether}(c);
+    }
+
     function fullBatch(uint256 n) internal returns (Built memory b) {
-        vm.prank(alice);
-        gov.deposit{value: 100 ether}();
-        submit(build(one(stepDeposit(0)), 1));
+        fundedAndFinal(100 ether, 1 ether);
         Step[] memory steps = new Step[](n);
         for (uint256 i; i < n; ++i) {
-            steps[i] = stepTransfer(alice, bob, 1 ether);
+            steps[i] = i % 2 == 0 ? stepTransfer(alice, bob, 1 ether) : stepExit(alice, dave, 1 ether);
         }
-        b = build(steps, 1);
-        // A hybrid QoreSeal envelope of salt || plaintext: 56 + 1,664 per recipient + 32 + plaintext.
+        b = build(steps);
+        // A QoreSeal envelope of salt || plaintext: about 56 + 1,664 per recipient + 32 + plaintext.
         b.sealedPayload = new bytes(56 + 1664 * RECIPIENTS + 32 + b.plaintext.length);
         for (uint256 i; i < b.sealedPayload.length; ++i) {
             b.sealedPayload[i] = 0xab;
@@ -58,10 +64,45 @@ contract GasTest is Harness {
         PlainTransition[] memory p = abi.decode(b.plaintext, (PlainTransition[]));
         p[15].amount = 2 ether;
         b.plaintext = abi.encode(p);
-        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v1", b.salt, b.plaintext));
+        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v2", b.salt, b.plaintext));
         b.signature = signHeader(b.header);
         submit(b);
         bytes memory cd = abi.encodeCall(ExitGovernor.challengeData, (1, b.salt, b.plaintext));
         assertLt(cost("challengeData, 16 txs", cd), CAP);
+    }
+
+    function test_gas_challengeTransition() public {
+        fundedAndFinal(5 ether, 1 ether);
+        Step memory e = stepExit(alice, dave, 1 ether);
+        e.payTo = seq;
+        Built memory b = build(one(e));
+        submit(b);
+        Opening memory o = opening(b, e, 0);
+        bytes memory cd =
+            abi.encodeCall(ExitGovernor.challengeTransition, (1, o, e.pre, e.post, e.body, e.first, e.second, pk(alice)));
+        assertLt(cost("challengeTransition, exit", cd) + REAL_VERIFY, CAP);
+    }
+
+    function test_gas_userPaths() public {
+        fundedAndFinal(5 ether, 1 ether);
+        bytes memory sig = sign(alice, exitText(alice, dave, 1 ether, 0));
+        cost("forceExit", abi.encodeCall(ExitGovernor.forceExit, (alice, dave, 1 ether, 0, pk(alice), sig)));
+
+        Step memory f = stepInbox(2);
+        Step memory e = stepExit(bob, dave, 0.5 ether);
+        Built memory b = build(two(f, e));
+        submit(b);
+        ExitGovernor.Batch memory bt = gov.getBatch(1);
+        bytes memory att = sign(w1, Texts.attest(address(gov), w1, 1, bt.postState, bt.dataHash));
+        cost("attest", abi.encodeCall(ExitGovernor.attest, (1, w1, pk(w1), att)));
+
+        vm.warp(block.timestamp + 3600);
+        cost("claimPayout", abi.encodeCall(ExitGovernor.claimPayout, (1, opening(b, e, 1))));
+
+        depositAs(carol, 1 ether);
+        vm.warp(block.timestamp + 7200);
+        gov.openHatch();
+        AccountProof memory p = proofOf(alice);
+        cost("hatchExit", abi.encodeCall(ExitGovernor.hatchExit, (alice, p.balance, p.nonce, p.siblings)));
     }
 }

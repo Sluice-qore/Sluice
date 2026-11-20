@@ -1,22 +1,12 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-/// @notice The texts users, the sequencer and watchers sign (SPEC.md sections 6, 7 and 12).
-/// The caller prepends QoreChain's message-signing prefix.
+import {BatchHeader} from "../Types.sol";
+
+/// @notice The texts users, the sequencer, watchers and the auditor sign (SPEC.md sections 7 to 9
+/// and 14). The caller prepends QoreChain's message-signing prefix.
 library Texts {
     bytes16 private constant HEX = "0123456789abcdef";
-
-    struct BatchFields {
-        uint64 index;
-        bytes32 prevRoot;
-        bytes32 postRoot;
-        bytes32 transitionsRoot;
-        uint32 txCount;
-        uint64 depositsStart;
-        uint64 depositsEnd;
-        bytes32 dataHash;
-        bytes32 plaintextHash;
-    }
 
     function addr(address a) internal pure returns (bytes memory out) {
         out = new bytes(42);
@@ -56,58 +46,66 @@ library Texts {
         pure
         returns (bytes memory)
     {
-        return bytes.concat(
-            "exitgov:tx:v1\nrollup:",
-            addr(rollup),
-            "\nkind:transfer\nfrom:",
-            addr(from),
-            "\nto:",
-            addr(to),
-            "\namount:",
-            dec(amount),
-            "\nnonce:",
-            dec(nonce)
-        );
+        return _userTx(rollup, "transfer", from, to, amount, nonce);
     }
 
-    function exit(address rollup, address from, uint256 amount, uint64 nonce) internal pure returns (bytes memory) {
-        return bytes.concat(
-            "exitgov:tx:v1\nrollup:",
-            addr(rollup),
-            "\nkind:exit\nfrom:",
-            addr(from),
-            "\namount:",
-            dec(amount),
-            "\nnonce:",
-            dec(nonce)
-        );
+    /// @dev Also the text a forced exit carries.
+    function exit(address rollup, address from, address to, uint256 amount, uint64 nonce)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return _userTx(rollup, "exit", from, to, amount, nonce);
     }
 
-    function batch(address rollup, BatchFields memory h) internal pure returns (bytes memory) {
+    function batch(address rollup, BatchHeader memory h) internal pure returns (bytes memory) {
         bytes memory head = bytes.concat(
-            "exitgov:batch:v1\nrollup:",
+            "exitgov:batch:v2\nrollup:",
             addr(rollup),
             "\nindex:",
             dec(h.index),
             "\nprev:",
-            b32(h.prevRoot),
-            "\npost:",
-            b32(h.postRoot),
-            "\ntransitions:",
-            b32(h.transitionsRoot)
+            b32(h.prevState),
+            "\naccounts:",
+            b32(h.accountsRoot),
+            "\nsupply:",
+            dec(h.supply),
+            "\nexited:",
+            dec(h.exited)
         );
         return bytes.concat(
             head,
+            "\ntransitions:",
+            b32(h.transitionsRoot),
             "\ntxs:",
             dec(h.txCount),
-            "\ndeposits:",
-            dec(h.depositsStart),
+            "\ninbox:",
+            dec(h.inboxStart),
             "..",
-            dec(h.depositsEnd),
+            dec(h.inboxEnd),
             "\ndata:",
             b32(h.dataHash),
             "\nplain:",
             b32(h.plaintextHash)
+        );
+    }
+
+    function attest(address rollup, address signer, uint256 batchIndex, bytes32 postState, bytes32 dataHash)
+        internal
+        pure
+        returns (bytes memory)
+    {
+        return bytes.concat(
+            "exitgov:attest:v1\nrollup:",
+            addr(rollup),
+            "\nsigner:",
+            addr(signer),
+            "\nbatch:",
+            dec(batchIndex),
+            "\nstate:",
+            b32(postState),
+            "\ndata:",
+            b32(dataHash)
         );
     }
 
@@ -139,6 +137,27 @@ library Texts {
     function veto(address rollup, address watcher, uint256 claimId) internal pure returns (bytes memory) {
         return bytes.concat(
             "exitgov:veto:v1\nrollup:", addr(rollup), "\nwatcher:", addr(watcher), "\nclaim:", dec(claimId)
+        );
+    }
+
+    function _userTx(address rollup, bytes memory kind, address from, address to, uint256 amount, uint64 nonce)
+        private
+        pure
+        returns (bytes memory)
+    {
+        return bytes.concat(
+            "exitgov:tx:v2\nrollup:",
+            addr(rollup),
+            "\nkind:",
+            kind,
+            "\nfrom:",
+            addr(from),
+            "\nto:",
+            addr(to),
+            "\namount:",
+            dec(amount),
+            "\nnonce:",
+            dec(nonce)
         );
     }
 }

@@ -2,231 +2,190 @@
 pragma solidity ^0.8.28;
 
 import {Adjudicator} from "./Adjudicator.sol";
-import {PQC} from "./lib/PQC.sol";
-import {Texts} from "./lib/Texts.sol";
+import {Governor} from "./governor/Governor.sol";
 import {Hashing} from "./lib/Hashing.sol";
-import {AccountProof, BatchView, Fraud, Opening, TransitionContext, TxBody} from "./Types.sol";
+import {
+    AccountProof,
+    BatchHeader,
+    BatchView,
+    Fraud,
+    InboxView,
+    Opening,
+    StateOpening,
+    TransitionContext,
+    TxBody
+} from "./Types.sol";
 
 /// @title Exit Governor
-/// @notice A payments rollup bridge that cannot be drained faster than its watchers can react.
-/// Batches need the sequencer's ML-DSA-87 signature, anyone can prove a wrong batch during the
-/// challenge window, exits are paid first come first served from a budget sized to the escrow,
-/// and watchers freeze payouts with ML-DSA-87-signed alarms. No admin key. See SPEC.md.
-contract ExitGovernor {
+/// @notice A payments rollup bridge that cannot be drained faster than its watchers can react, and
+/// whose ledger the public cannot read. Batches need the sequencer's ML-DSA-87 signature and books
+/// that balance against the deposits counted here; anyone can prove a wrong batch before it is
+/// final; exits are paid to any address from a budget sized to the escrow; users can force their
+/// exits; and if the sequencer stops, everyone leaves through the escape hatch. No admin key.
+/// See SPEC.md.
+contract ExitGovernor is Governor {
     struct Config {
         string chainId;
         address sequencer;
         address[] watchers;
+        address auditor;
         Adjudicator adjudicator;
         uint8 resumeQuorum;
         uint64 challengePeriod;
+        uint64 slowPeriod;
         uint64 revealWindow;
         uint64 freezeDuration;
+        uint64 inclusionDelay;
+        uint64 hatchDelay;
         uint16 burstBps;
         uint16 refillBpsPerHour;
+        uint256 budgetFloor;
         uint256 minBond;
         uint256 minDeposit;
+        uint256 minExit;
         uint32 maxTxsPerBatch;
     }
 
-    struct BatchHeader {
-        uint64 index;
-        bytes32 prevRoot;
-        bytes32 postRoot;
-        bytes32 transitionsRoot;
-        uint32 txCount;
-        uint64 depositsStart;
-        uint64 depositsEnd;
-        bytes32 dataHash;
-        bytes32 plaintextHash;
-    }
-
     struct Batch {
-        bytes32 prevRoot;
-        bytes32 postRoot;
+        bytes32 postState;
+        bytes32 accountsRoot;
         bytes32 transitionsRoot;
         bytes32 dataHash;
         bytes32 plaintextHash;
-        uint64 depositsStart;
-        uint64 depositsEnd;
-        uint32 txCount;
+        uint256 supply;
+        uint256 exited;
+        uint64 inboxStart;
+        uint64 inboxEnd;
         uint64 submittedAt;
+        uint32 txCount;
         uint64 revealDeadline;
         bool revealed;
+        address attester;
     }
 
-    struct Deposit {
-        address to;
-        uint256 amount;
-    }
-
-    struct Claim {
+    struct Entry {
         address account;
-        uint64 batchIndex;
-        bool vetoed;
+        uint8 kind;
+        uint64 time;
+        address to;
+        uint64 nonce;
         uint256 amount;
-        uint256 paid;
     }
 
     uint256 public constant UQOR = 1e12;
     uint64 private constant NONE = type(uint64).max;
 
-    uint8 public constant REASON_INVARIANT = 1;
-    uint8 public constant REASON_DATA_UNAVAILABLE = 2;
-    uint8 public constant REASON_MANUAL = 3;
-
     address public immutable sequencer;
+    address public immutable auditor;
     Adjudicator public immutable adjudicator;
-    uint8 public immutable resumeQuorum;
     uint64 public immutable challengePeriod;
+    uint64 public immutable slowPeriod;
     uint64 public immutable revealWindow;
-    uint64 public immutable freezeDuration;
-    uint16 public immutable burstBps;
-    uint16 public immutable refillBpsPerHour;
+    uint64 public immutable inclusionDelay;
+    uint64 public immutable hatchDelay;
     uint256 public immutable minBond;
     uint256 public immutable minDeposit;
+    uint256 public immutable minExit;
     uint32 public immutable maxTxsPerBatch;
 
-    /// @notice "qorechain-msg-v1|<chain id>|", prepended to every signed text.
-    bytes public signingPrefix;
-    address[] public watchers;
-    mapping(address => bool) public isWatcher;
-
-    /// @notice keccak256 of the account's ML-DSA-87 key, snapshotted once and never changed.
-    mapping(address => bytes32) public keyHash;
-
-    Deposit[] public depositQueue;
+    Entry[] public inbox;
     mapping(uint256 => Batch) internal batches;
     uint64 public batchCount;
+    /// @notice Batches below this index have each been attested.
+    uint64 public attestedCount;
     /// @notice Lowest batch with an unanswered reveal; it and every later batch cannot finalize.
     uint64 public blockedFrom = NONE;
 
     uint256 public bond;
-    /// @notice Deposits minus payouts, plus the slashed half that is not paid to challengers.
-    uint256 public escrow;
 
-    Claim[] public claims;
-    uint256 public queueHead;
-    mapping(address => uint256) public claimedTotal;
-    mapping(address => uint256) public owed;
+    /// @notice Payouts already queued, keyed by (batch << 32) | position.
+    mapping(uint256 => bool) public payoutClaimed;
 
-    uint256 public tokens;
-    uint64 public lastRefill;
+    bool public hatchOpen;
+    uint64 public hatchInboxEnd;
+    bytes32 public hatchRoot;
+    mapping(address => bool) public hatchExited;
+    mapping(uint256 => bool) public refunded;
 
-    uint64 public frozenUntil;
-    uint64 public freezeCount;
-    mapping(address => uint64) public alarmSeq;
-
-    uint256 private locked = 1;
-
-    event KeyBound(address indexed account, bytes32 keyHash);
-    event DepositQueued(uint64 indexed index, address indexed account, uint256 amount);
     event BondPosted(address indexed from, uint256 amount, uint256 bond);
+    event DepositQueued(uint64 indexed inboxIndex, address indexed account, uint256 amount);
+    event ForcedExitQueued(uint64 indexed inboxIndex, address indexed account, address to, uint256 amount, uint64 nonce);
     event BatchSubmitted(
         uint64 indexed index,
-        bytes32 prevRoot,
-        bytes32 postRoot,
+        bytes32 prevState,
+        bytes32 postState,
+        bytes32 accountsRoot,
+        uint256 supply,
+        uint256 exited,
         bytes32 transitionsRoot,
         uint32 txCount,
-        uint64 depositsStart,
-        uint64 depositsEnd,
+        uint64 inboxStart,
+        uint64 inboxEnd,
         bytes32 dataHash,
         bytes32 plaintextHash
     );
+    event BatchAttested(uint64 indexed index, address indexed signer);
     event BatchRejected(uint64 indexed index, address indexed challenger, uint8 reason, uint256 slashed);
     event RevealDemanded(uint64 indexed index, uint64 deadline);
     event PlaintextRevealed(uint64 indexed index, bytes32 salt);
-    event ExitQueued(uint256 indexed claimId, address indexed account, uint256 amount, uint64 batchIndex);
-    event ExitPaid(uint256 indexed claimId, address indexed account, uint256 amount, uint256 remaining, bool credited);
-    event AlarmRaised(
-        address indexed watcher, uint64 seq, uint64 batchIndex, uint8 reason, uint64 frozenUntil, uint64 freezeCount
-    );
-    event Resumed(uint64 freezeCount);
-    event ClaimVetoed(uint256 indexed claimId, uint256 dropped);
-    event OwedWithdrawn(address indexed account, uint256 amount);
+    event ExitClaimed(uint256 indexed claimId, uint64 indexed batchIndex, uint32 position);
+    event HatchOpened(uint64 batches, uint64 inboxEnd, bytes32 accountsRoot);
+    event HatchExitQueued(uint256 indexed claimId, address indexed account);
+    event DepositRefunded(uint256 indexed claimId, uint64 indexed inboxIndex);
 
-    error BadConfig();
     error BadAmount();
-    error Reentrancy();
     error BondTooLow(uint256 bond, uint256 minBond);
     error BadHeader();
-    error BadSignature();
-    error KeyNotBound(address account);
-    error WrongKey(address account);
+    error Unbalanced(uint256 deposited, uint256 supply, uint256 exited);
+    error InboxOverdue(uint64 inboxIndex);
     error NoSuchBatch(uint64 index);
     error BatchIsFinal(uint64 index);
     error NotFinal(uint64 index);
+    error NotAttester(address account);
     error ProofMismatch();
+    error AlreadyClaimed();
     error NoFraud();
     error PlaintextMismatch();
     error NoRevealPending(uint64 index);
-    error NothingToClaim();
-    error PayoutsFrozen(uint64 until);
-    error NotFrozen();
-    error NotWatcher(address account);
-    error BadReason();
-    error BadSequence(uint64 expected);
-    error BadQuorum();
-    error NoSuchClaim(uint256 id);
-    error TransferFailed();
+    error HatchIsOpen();
+    error HatchNotOpen();
+    error HatchNotDue();
+    error NoSuchEntry(uint64 inboxIndex);
 
-    modifier nonReentrant() {
-        if (locked != 1) revert Reentrancy();
-        locked = 2;
-        _;
-        locked = 1;
-    }
-
-    constructor(Config memory c) payable {
-        bytes memory id = bytes(c.chainId);
-        if (id.length == 0 || id.length > 64) revert BadConfig();
-        for (uint256 i; i < id.length; ++i) {
-            bytes1 ch = id[i];
-            if (
-                !((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z") || (ch >= "0" && ch <= "9") || ch == "."
-                        || ch == "_" || ch == "-")
-            ) revert BadConfig();
-        }
+    constructor(Config memory c)
+        payable
+        Governor(
+            c.chainId, c.watchers, c.resumeQuorum, c.freezeDuration, c.burstBps, c.refillBpsPerHour, c.budgetFloor
+        )
+    {
         if (address(c.adjudicator).code.length == 0) revert BadConfig();
-        if (c.watchers.length == 0 || c.watchers.length > 16) revert BadConfig();
-        if (c.resumeQuorum == 0 || c.resumeQuorum > c.watchers.length) revert BadConfig();
-        if (c.challengePeriod == 0 || c.revealWindow == 0 || c.freezeDuration == 0) revert BadConfig();
-        if (c.burstBps == 0 || c.burstBps > 10_000 || c.refillBpsPerHour == 0 || c.refillBpsPerHour > 10_000) {
+        if (c.challengePeriod == 0 || c.slowPeriod < c.challengePeriod || c.revealWindow == 0) revert BadConfig();
+        if (c.inclusionDelay == 0 || c.hatchDelay <= c.inclusionDelay) revert BadConfig();
+        if (c.maxTxsPerBatch == 0 || c.maxTxsPerBatch > 1024) revert BadConfig();
+        if (c.minDeposit == 0 || c.minDeposit % UQOR != 0 || c.minExit == 0 || c.minExit % UQOR != 0) {
             revert BadConfig();
         }
-        if (c.maxTxsPerBatch == 0 || c.maxTxsPerBatch > 1024) revert BadConfig();
-        if (c.minDeposit == 0 || c.minDeposit % UQOR != 0 || c.minBond == 0) revert BadConfig();
+        if (c.minBond == 0) revert BadConfig();
 
-        signingPrefix = bytes.concat("qorechain-msg-v1|", id, "|");
         sequencer = c.sequencer;
+        auditor = c.auditor;
         adjudicator = c.adjudicator;
-        resumeQuorum = c.resumeQuorum;
         challengePeriod = c.challengePeriod;
+        slowPeriod = c.slowPeriod;
         revealWindow = c.revealWindow;
-        freezeDuration = c.freezeDuration;
-        burstBps = c.burstBps;
-        refillBpsPerHour = c.refillBpsPerHour;
+        inclusionDelay = c.inclusionDelay;
+        hatchDelay = c.hatchDelay;
         minBond = c.minBond;
         minDeposit = c.minDeposit;
+        minExit = c.minExit;
         maxTxsPerBatch = c.maxTxsPerBatch;
 
         _bindIfNeeded(c.sequencer);
-        for (uint256 i; i < c.watchers.length; ++i) {
-            address w = c.watchers[i];
-            if (w == address(0) || isWatcher[w]) revert BadConfig();
-            isWatcher[w] = true;
-            watchers.push(w);
-            _bindIfNeeded(w);
-        }
-        lastRefill = uint64(block.timestamp);
+        if (c.auditor != address(0)) _bindIfNeeded(c.auditor);
         if (msg.value > 0) {
             bond = msg.value;
             emit BondPosted(msg.sender, msg.value, msg.value);
         }
-    }
-
-    function bindKey(address account) external {
-        _bindIfNeeded(account);
     }
 
     function postBond() external payable {
@@ -235,13 +194,36 @@ contract ExitGovernor {
         emit BondPosted(msg.sender, msg.value, bond);
     }
 
-    function deposit() external payable nonReentrant {
+    function deposit() external payable {
+        if (hatchOpen) revert HatchIsOpen();
         if (msg.value < minDeposit || msg.value % UQOR != 0) revert BadAmount();
         _bindIfNeeded(msg.sender);
-        uint64 index = uint64(depositQueue.length);
-        depositQueue.push(Deposit(msg.sender, msg.value));
-        escrow += msg.value;
+        uint64 index = uint64(inbox.length);
+        inbox.push(Entry(msg.sender, Hashing.KIND_DEPOSIT, uint64(block.timestamp), address(0), 0, msg.value));
+        _addToEscrow(msg.value);
         emit DepositQueued(index, msg.sender, msg.value);
+    }
+
+    /// @notice Queue an account's signed exit on chain, past a sequencer that ignores it. Anyone may
+    /// relay it. Batches must consume it within inclusionDelay.
+    function forceExit(
+        address account,
+        address to,
+        uint256 amount,
+        uint64 nonce,
+        bytes calldata pubkey,
+        bytes calldata signature
+    ) external {
+        if (hatchOpen) revert HatchIsOpen();
+        if (to == address(0) || amount < minExit || amount % UQOR != 0) revert BadAmount();
+        _bindIfNeeded(account);
+        _requireKey(account, pubkey);
+        if (!adjudicator.exitSigned(signingPrefix, address(this), account, to, amount, nonce, pubkey, signature)) {
+            revert BadSignature();
+        }
+        uint64 index = uint64(inbox.length);
+        inbox.push(Entry(account, Hashing.KIND_FORCED_EXIT, uint64(block.timestamp), to, nonce, amount));
+        emit ForcedExitQueued(index, account, to, amount, nonce);
     }
 
     /// @notice Anyone may relay a batch; the sequencer's signature is what authorizes it.
@@ -251,89 +233,122 @@ contract ExitGovernor {
         bytes calldata signature,
         bytes calldata sealedPayload
     ) external {
+        if (hatchOpen) revert HatchIsOpen();
         if (bond < minBond) revert BondTooLow(bond, minBond);
+        uint64 start = headInboxEnd();
         if (
-            h.index != batchCount || h.prevRoot != headRoot() || h.txCount == 0 || h.txCount > maxTxsPerBatch
-                || h.depositsStart != headDepositsEnd() || h.depositsEnd < h.depositsStart
-                || h.depositsEnd > depositQueue.length || h.depositsEnd - h.depositsStart > h.txCount
-                || keccak256(sealedPayload) != h.dataHash
+            h.index != batchCount || h.prevState != headState() || h.txCount == 0 || h.txCount > maxTxsPerBatch
+                || h.inboxStart != start || h.inboxEnd < start || h.inboxEnd > inbox.length
+                || h.inboxEnd - start > h.txCount || keccak256(sealedPayload) != h.dataHash
         ) revert BadHeader();
 
-        Texts.BatchFields memory f = Texts.BatchFields(
-            h.index,
-            h.prevRoot,
-            h.postRoot,
-            h.transitionsRoot,
-            h.txCount,
-            h.depositsStart,
-            h.depositsEnd,
-            h.dataHash,
-            h.plaintextHash
-        );
-        _requireSigned(sequencer, pubkey, signature, Texts.batch(address(this), f));
+        (uint256 prevSupply, uint256 prevExited) = headTotals();
+        uint256 deposited = prevSupply + prevExited;
+        for (uint64 k = start; k < h.inboxEnd; ++k) {
+            Entry storage e = inbox[k];
+            if (e.kind == Hashing.KIND_DEPOSIT) deposited += e.amount;
+        }
+        if (h.supply + h.exited != deposited || h.exited < prevExited) revert Unbalanced(deposited, h.supply, h.exited);
 
+        if (
+            h.inboxEnd < inbox.length && block.timestamp >= inbox[h.inboxEnd].time + inclusionDelay
+                && (h.inboxEnd - start != h.txCount || h.txCount != maxTxsPerBatch)
+        ) revert InboxOverdue(h.inboxEnd);
+
+        _requireKey(sequencer, pubkey);
+        if (!adjudicator.batchSigned(signingPrefix, address(this), h, pubkey, signature)) revert BadSignature();
+
+        bytes32 post = Hashing.state(h.accountsRoot, h.supply, h.exited);
         batches[h.index] = Batch({
-            prevRoot: h.prevRoot,
-            postRoot: h.postRoot,
+            postState: post,
+            accountsRoot: h.accountsRoot,
             transitionsRoot: h.transitionsRoot,
             dataHash: h.dataHash,
             plaintextHash: h.plaintextHash,
-            depositsStart: h.depositsStart,
-            depositsEnd: h.depositsEnd,
-            txCount: h.txCount,
+            supply: h.supply,
+            exited: h.exited,
+            inboxStart: h.inboxStart,
+            inboxEnd: h.inboxEnd,
             submittedAt: uint64(block.timestamp),
+            txCount: h.txCount,
             revealDeadline: 0,
-            revealed: false
+            revealed: false,
+            attester: address(0)
         });
         batchCount = h.index + 1;
         emit BatchSubmitted(
             h.index,
-            h.prevRoot,
-            h.postRoot,
+            h.prevState,
+            post,
+            h.accountsRoot,
+            h.supply,
+            h.exited,
             h.transitionsRoot,
             h.txCount,
-            h.depositsStart,
-            h.depositsEnd,
+            h.inboxStart,
+            h.inboxEnd,
             h.dataHash,
             h.plaintextHash
         );
+    }
+
+    /// @notice A watcher or the auditor vouches that it opened and replayed the next batch. An
+    /// attested batch becomes final after challengePeriod instead of slowPeriod.
+    function attest(uint64 b, address signer, bytes calldata pubkey, bytes calldata signature) external {
+        if (hatchOpen) revert HatchIsOpen();
+        if (!isWatcher[signer] && (signer != auditor || signer == address(0))) revert NotAttester(signer);
+        if (b != attestedCount || b >= batchCount) revert NoSuchBatch(b);
+        Batch storage bt = batches[b];
+        _requireKey(signer, pubkey);
+        if (!adjudicator.attestSigned(signingPrefix, address(this), signer, b, bt.postState, bt.dataHash, pubkey, signature))
+        {
+            revert BadSignature();
+        }
+        bt.attester = signer;
+        attestedCount = b + 1;
+        emit BatchAttested(b, signer);
     }
 
     /// @notice Prove one transition wrong. See Adjudicator.checkTransition for the arguments.
     function challengeTransition(
         uint64 b,
         Opening calldata t,
+        StateOpening calldata pre,
+        StateOpening calldata post,
         TxBody calldata txb,
         AccountProof calldata first,
         AccountProof calldata second,
         bytes calldata pubkey
     ) external nonReentrant {
         Batch storage bt = _challengeable(b);
-        Deposit memory d;
-        if (txb.depositIndex < depositQueue.length) d = depositQueue[txb.depositIndex];
+        InboxView memory entry;
+        if (txb.inboxIndex < inbox.length) {
+            Entry storage e = inbox[txb.inboxIndex];
+            entry = InboxView(e.kind, e.account, e.to, e.amount, e.nonce);
+        }
         TransitionContext memory ctx =
-            TransitionContext(address(this), signingPrefix, _view(bt), d.to, d.amount, keyHash[txb.from]);
-        _settle(b, adjudicator.checkTransition(ctx, t, txb, first, second, pubkey));
+            TransitionContext(address(this), signingPrefix, _view(b, bt), entry, keyHash[txb.from], minExit);
+        _settle(b, adjudicator.checkTransition(ctx, t, pre, post, txb, first, second, pubkey));
     }
 
-    /// @notice Prove the transitions do not chain from prevRoot to postRoot, or that a leaf is empty.
+    /// @notice Prove the transitions do not chain from prevState to postState, or that a leaf is empty.
     function challengeLink(uint64 b, uint8 kind, Opening calldata x, Opening calldata y) external nonReentrant {
         Batch storage bt = _challengeable(b);
-        _settle(b, adjudicator.checkLink(_view(bt), kind, x, y));
+        _settle(b, adjudicator.checkLink(_view(b, bt), kind, x, y));
     }
 
     /// @notice Prove that the batch's committed plaintext does not rebuild its transitions.
     function challengeData(uint64 b, bytes32 salt, bytes calldata plaintext) external nonReentrant {
         Batch storage bt = _challengeable(b);
-        if (keccak256(abi.encodePacked("EG.plain.v1", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
-        _settle(b, adjudicator.checkData(address(this), _view(bt), plaintext));
+        if (keccak256(abi.encodePacked("EG.plain.v2", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
+        _settle(b, adjudicator.checkData(address(this), _view(b, bt), plaintext));
     }
 
     function revealPlaintext(uint64 b, bytes32 salt, bytes calldata plaintext) external {
         if (b >= batchCount) revert NoSuchBatch(b);
         Batch storage bt = batches[b];
         if (bt.revealDeadline == 0 || bt.revealed) revert NoRevealPending(b);
-        if (keccak256(abi.encodePacked("EG.plain.v1", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
+        if (keccak256(abi.encodePacked("EG.plain.v2", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
         bt.revealed = true;
         if (b == blockedFrom) blockedFrom = _nextPendingReveal(b + 1);
         emit PlaintextRevealed(b, salt);
@@ -346,130 +361,76 @@ contract ExitGovernor {
         _reject(b, Fraud.UNREVEALED);
     }
 
-    /// @notice Queue the unclaimed part of an account's exit total, proven against a final batch.
-    /// Anyone may call it; payment always goes to the account itself.
-    function claimExit(
-        address account,
-        uint64 b,
-        uint256 balance,
-        uint64 nonce,
-        uint256 exitTotal,
-        bytes32[] calldata siblings
-    ) external returns (uint256 claimId) {
+    /// @notice Queue the payout recorded in a final batch's transition. Anyone may call it; the
+    /// payout goes to the address the exit named, and the claim does not reveal who paid.
+    function claimPayout(uint64 b, Opening calldata t) external returns (uint256 claimId) {
         if (!isFinal(b)) revert NotFinal(b);
-        bytes32 root = Hashing.stateRoot(account, Hashing.accountLeaf(account, balance, nonce, exitTotal), siblings);
-        if (root != batches[b].postRoot) revert ProofMismatch();
-        uint256 already = claimedTotal[account];
-        if (exitTotal <= already) revert NothingToClaim();
-        claimedTotal[account] = exitTotal;
-        claimId = claims.length;
-        claims.push(Claim({account: account, batchIndex: b, vetoed: false, amount: exitTotal - already, paid: 0}));
-        emit ExitQueued(claimId, account, exitTotal - already, b);
+        Batch storage bt = batches[b];
+        if (t.payAmount == 0) revert NothingToClaim();
+        if (adjudicator.openingRoot(t, bt.txCount) != bt.transitionsRoot) revert ProofMismatch();
+        uint256 key = (uint256(b) << 32) | t.index;
+        if (payoutClaimed[key]) revert AlreadyClaimed();
+        payoutClaimed[key] = true;
+        claimId = _queuePayout(t.payTo, t.payAmount);
+        emit ExitClaimed(claimId, b, t.index);
     }
 
-    /// @notice Pay queued claims in order from the exit budget. Anyone may call it.
-    function processQueue(uint256 maxSteps) external nonReentrant returns (uint256 paidTotal) {
-        if (block.timestamp < frozenUntil) revert PayoutsFrozen(frozenUntil);
-        _refill();
-        uint256 head = queueHead;
-        uint256 n = claims.length;
-        for (uint256 s; s < maxSteps && head < n; ++s) {
-            Claim storage cl = claims[head];
-            if (cl.vetoed) {
-                queueHead = ++head;
-                continue;
-            }
-            uint256 pay = cl.amount - cl.paid;
-            if (pay > tokens) pay = tokens;
-            if (pay > escrow) pay = escrow;
-            if (pay == 0) break;
-            cl.paid += pay;
-            tokens -= pay;
-            escrow -= pay;
-            paidTotal += pay;
-            uint256 claimId = head;
-            if (cl.paid == cl.amount) queueHead = ++head;
-            // A recipient that refuses payment is credited instead, so it cannot block the queue.
-            (bool ok,) = cl.account.call{value: pay, gas: 30_000}("");
-            if (!ok) owed[cl.account] += pay;
-            emit ExitPaid(claimId, cl.account, pay, cl.amount - cl.paid, !ok);
-        }
+    /// @notice Close the rollup when the sequencer has left an inbox entry waiting for hatchDelay
+    /// and every live batch is final. Anyone may call it.
+    function openHatch() external {
+        if (hatchOpen) revert HatchIsOpen();
+        uint64 next = headInboxEnd();
+        if (next >= inbox.length || block.timestamp < inbox[next].time + hatchDelay) revert HatchNotDue();
+        if (batchCount > 0 && !isFinal(batchCount - 1)) revert NotFinal(batchCount - 1);
+        hatchOpen = true;
+        hatchInboxEnd = next;
+        bytes32 root = batchCount == 0 ? bytes32(0) : batches[batchCount - 1].accountsRoot;
+        hatchRoot = root;
+        emit HatchOpened(batchCount, next, root);
     }
 
-    function withdrawOwed() external nonReentrant {
-        uint256 amount = owed[msg.sender];
-        if (amount == 0) revert NothingToClaim();
-        owed[msg.sender] = 0;
-        (bool ok,) = msg.sender.call{value: amount}("");
-        if (!ok) revert TransferFailed();
-        emit OwedWithdrawn(msg.sender, amount);
+    /// @notice Queue an account's whole balance in the hatch state, paid to the account itself.
+    function hatchExit(address account, uint256 balance, uint64 nonce, bytes32[] calldata siblings)
+        external
+        returns (uint256 claimId)
+    {
+        if (!hatchOpen) revert HatchNotOpen();
+        if (hatchExited[account] || balance == 0) revert NothingToClaim();
+        if (adjudicator.accountsRootOf(account, balance, nonce, siblings) != hatchRoot) revert ProofMismatch();
+        hatchExited[account] = true;
+        claimId = _queuePayout(account, balance);
+        emit HatchExitQueued(claimId, account);
     }
 
-    /// @notice A watcher's signed alarm freezes payouts. Anyone may relay it.
-    function raiseAlarm(
-        address watcher,
-        uint64 b,
-        uint8 reason,
-        uint64 seq,
-        bytes calldata pubkey,
-        bytes calldata signature
-    ) external {
-        if (!isWatcher[watcher]) revert NotWatcher(watcher);
-        if (reason < REASON_INVARIANT || reason > REASON_MANUAL) revert BadReason();
-        if (seq != alarmSeq[watcher]) revert BadSequence(alarmSeq[watcher]);
-        _requireSigned(watcher, pubkey, signature, Texts.alarm(address(this), watcher, b, reason, seq));
-
-        alarmSeq[watcher] = seq + 1;
-        uint64 count = freezeCount + 1;
-        freezeCount = count;
-        uint64 until = uint64(block.timestamp) + freezeDuration;
-        if (until > frozenUntil) frozenUntil = until;
-
-        if (reason == REASON_DATA_UNAVAILABLE && b < batchCount && !isFinal(b) && batches[b].revealDeadline == 0) {
-            uint64 deadline = uint64(block.timestamp) + revealWindow;
-            batches[b].revealDeadline = deadline;
-            if (b < blockedFrom) blockedFrom = b;
-            emit RevealDemanded(b, deadline);
-        }
-        emit AlarmRaised(watcher, seq, b, reason, frozenUntil, count);
+    /// @notice Queue the refund of a deposit no batch consumed before the hatch opened.
+    function refundDeposit(uint64 k) external returns (uint256 claimId) {
+        if (!hatchOpen) revert HatchNotOpen();
+        if (k < hatchInboxEnd || k >= inbox.length) revert NoSuchEntry(k);
+        Entry storage e = inbox[k];
+        if (e.kind != Hashing.KIND_DEPOSIT || refunded[k]) revert NothingToClaim();
+        refunded[k] = true;
+        claimId = _queuePayout(e.account, e.amount);
+        emit DepositRefunded(claimId, k);
     }
 
-    /// @notice A quorum of watchers ends the current freeze. Signatures name the freeze count,
-    /// so they cannot lift a later freeze.
-    function resume(address[] calldata signers, bytes[] calldata pubkeys, bytes[] calldata signatures) external {
-        if (block.timestamp >= frozenUntil) revert NotFrozen();
-        uint64 count = freezeCount;
-        _requireQuorum(signers, pubkeys, signatures, true, count);
-        frozenUntil = uint64(block.timestamp);
-        emit Resumed(count);
+    function headState() public view returns (bytes32) {
+        return batchCount == 0 ? Hashing.GENESIS : batches[batchCount - 1].postState;
     }
 
-    /// @notice While frozen, a quorum of watchers can drop one queued claim.
-    function veto(
-        uint256 claimId,
-        address[] calldata signers,
-        bytes[] calldata pubkeys,
-        bytes[] calldata signatures
-    ) external {
-        if (block.timestamp >= frozenUntil) revert NotFrozen();
-        if (claimId >= claims.length || claimId < queueHead || claims[claimId].vetoed) revert NoSuchClaim(claimId);
-        _requireQuorum(signers, pubkeys, signatures, false, claimId);
-        Claim storage cl = claims[claimId];
-        cl.vetoed = true;
-        emit ClaimVetoed(claimId, cl.amount - cl.paid);
+    function headInboxEnd() public view returns (uint64) {
+        return batchCount == 0 ? 0 : batches[batchCount - 1].inboxEnd;
     }
 
-    function headRoot() public view returns (bytes32) {
-        return batchCount == 0 ? bytes32(0) : batches[batchCount - 1].postRoot;
-    }
-
-    function headDepositsEnd() public view returns (uint64) {
-        return batchCount == 0 ? 0 : batches[batchCount - 1].depositsEnd;
+    function headTotals() public view returns (uint256 supply, uint256 exited) {
+        if (batchCount == 0) return (0, 0);
+        Batch storage bt = batches[batchCount - 1];
+        return (bt.supply, bt.exited);
     }
 
     function isFinal(uint64 b) public view returns (bool) {
-        if (b >= batchCount) return false;
-        return block.timestamp >= batches[b].submittedAt + challengePeriod && b < blockedFrom;
+        if (b >= batchCount || b >= blockedFrom) return false;
+        uint64 wait = b < attestedCount ? challengePeriod : slowPeriod;
+        return block.timestamp >= batches[b].submittedAt + wait;
     }
 
     function getBatch(uint64 b) external view returns (Batch memory) {
@@ -477,64 +438,19 @@ contract ExitGovernor {
         return batches[b];
     }
 
-    function depositCount() external view returns (uint256) {
-        return depositQueue.length;
+    function inboxLength() external view returns (uint256) {
+        return inbox.length;
     }
 
-    function claimCount() external view returns (uint256) {
-        return claims.length;
-    }
-
-    function watcherCount() external view returns (uint256) {
-        return watchers.length;
-    }
-
-    function budgetNow() external view returns (uint256 available, uint256 capacity, uint256 refillPerHour) {
-        uint256 e = escrow;
-        capacity = (e * burstBps) / 10_000;
-        refillPerHour = (e * refillBpsPerHour) / 10_000;
-        uint256 t = tokens + (e * refillBpsPerHour * (block.timestamp - lastRefill)) / 36_000_000;
-        available = t > capacity ? capacity : t;
-    }
-
-    function _bindIfNeeded(address account) internal {
-        if (keyHash[account] != 0) return;
-        bytes32 h = keccak256(PQC.usableKey(account));
-        keyHash[account] = h;
-        emit KeyBound(account, h);
-    }
-
-    function _requireSigned(address account, bytes calldata pubkey, bytes calldata signature, bytes memory text)
-        internal
-        view
-    {
-        bytes32 kh = keyHash[account];
-        if (kh == 0) revert KeyNotBound(account);
-        if (keccak256(pubkey) != kh) revert WrongKey(account);
-        if (!PQC.verify(pubkey, signature, bytes.concat(signingPrefix, text))) revert BadSignature();
-    }
-
-    function _requireQuorum(
-        address[] calldata signers,
-        bytes[] calldata pubkeys,
-        bytes[] calldata signatures,
-        bool isResume,
-        uint256 subject
-    ) internal view {
-        uint256 n = signers.length;
-        if (n < resumeQuorum || pubkeys.length != n || signatures.length != n) revert BadQuorum();
-        address prev;
-        for (uint256 i; i < n; ++i) {
-            address w = signers[i];
-            // Ascending order makes the signers distinct.
-            if (w <= prev || !isWatcher[w]) revert BadQuorum();
-            prev = w;
-            bytes memory text = isResume
-                // forge-lint: disable-next-line(unsafe-typecast)
-                ? Texts.resume(address(this), w, uint64(subject)) // subject is freezeCount, a uint64
-                : Texts.veto(address(this), w, subject);
-            _requireSigned(w, pubkeys[i], signatures[i], text);
-        }
+    /// @dev An alarm about unreadable data demands a reveal, unless someone has vouched for the batch.
+    function _onAlarm(uint64 b, uint8 reason) internal override {
+        if (reason != REASON_DATA_UNAVAILABLE || b >= batchCount || b < attestedCount || isFinal(b)) return;
+        Batch storage bt = batches[b];
+        if (bt.revealDeadline != 0) return;
+        uint64 deadline = uint64(block.timestamp) + revealWindow;
+        bt.revealDeadline = deadline;
+        if (b < blockedFrom) blockedFrom = b;
+        emit RevealDemanded(b, deadline);
     }
 
     function _challengeable(uint64 b) internal view returns (Batch storage) {
@@ -543,8 +459,9 @@ contract ExitGovernor {
         return batches[b];
     }
 
-    function _view(Batch storage bt) internal view returns (BatchView memory) {
-        return BatchView(bt.prevRoot, bt.postRoot, bt.transitionsRoot, bt.txCount, bt.depositsStart, bt.depositsEnd);
+    function _view(uint64 b, Batch storage bt) internal view returns (BatchView memory) {
+        bytes32 prev = b == 0 ? Hashing.GENESIS : batches[b - 1].postState;
+        return BatchView(prev, bt.postState, bt.transitionsRoot, bt.txCount, bt.inboxStart, bt.inboxEnd);
     }
 
     function _settle(uint64 b, uint8 fraud) internal {
@@ -565,22 +482,15 @@ contract ExitGovernor {
     function _reject(uint64 b, uint8 reason) internal {
         batchCount = b;
         if (blockedFrom >= b) blockedFrom = NONE;
+        if (attestedCount > b) attestedCount = b;
         uint256 slashed = bond;
         bond = 0;
         uint256 reward = slashed / 2;
-        escrow += slashed - reward;
+        _addToEscrow(slashed - reward);
         emit BatchRejected(b, msg.sender, reason, slashed);
         if (reward > 0) {
             (bool ok,) = msg.sender.call{value: reward, gas: 30_000}("");
             if (!ok) owed[msg.sender] += reward;
         }
-    }
-
-    function _refill() internal {
-        uint256 e = escrow;
-        uint256 cap = (e * burstBps) / 10_000;
-        uint256 t = tokens + (e * refillBpsPerHour * (block.timestamp - lastRefill)) / 36_000_000;
-        tokens = t > cap ? cap : t;
-        lastRefill = uint64(block.timestamp);
     }
 }
