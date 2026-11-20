@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {Adjudicator} from "../src/Adjudicator.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
+import {AccountProof, Fraud, Opening, PlainTransition, TxBody} from "../src/Types.sol";
 import {Hashing} from "../src/lib/Hashing.sol";
 import {PQC} from "../src/lib/PQC.sol";
 import {Texts} from "../src/lib/Texts.sol";
@@ -51,7 +53,7 @@ contract ExitGovernorTest is Harness {
     }
 
     function claim(address who, uint64 b) internal returns (uint256) {
-        ExitGovernor.AccountProof memory p = proofOf(who);
+        AccountProof memory p = proofOf(who);
         return gov.claimExit(who, b, p.balance, p.nonce, p.exitTotal, p.siblings);
     }
 
@@ -210,7 +212,7 @@ contract ExitGovernorTest is Harness {
     function test_exit_cannotBeClaimedBeforeFinality() public {
         funded(alice, 10 ether);
         submit(build(one(stepExit(alice, 5 ether)), 1));
-        ExitGovernor.AccountProof memory p = proofOf(alice);
+        AccountProof memory p = proofOf(alice);
         vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotFinal.selector, uint64(1)));
         gov.claimExit(alice, 1, p.balance, p.nonce, p.exitTotal, p.siblings);
     }
@@ -220,7 +222,7 @@ contract ExitGovernorTest is Harness {
         submit(build(one(stepExit(alice, 5 ether)), 1));
         settle();
         claim(alice, 1);
-        ExitGovernor.AccountProof memory p = proofOf(alice);
+        AccountProof memory p = proofOf(alice);
         vm.expectRevert(ExitGovernor.NothingToClaim.selector);
         gov.claimExit(alice, 1, p.balance, p.nonce, p.exitTotal, p.siblings);
     }
@@ -383,7 +385,7 @@ contract ExitGovernorTest is Harness {
         funded(alice, 10 ether);
         bytes memory text = Texts.transfer(address(gov), alice, bob, 50 ether, 0);
         Step memory s;
-        s.body = ExitGovernor.TxBody(Hashing.KIND_TRANSFER, alice, bob, 50 ether, 0, 0, sign(alice, text));
+        s.body = TxBody(Hashing.KIND_TRANSFER, alice, bob, 50 ether, 0, 0, sign(alice, text));
         s.txHash = Hashing.userTxHash(text, s.body.signature);
         s.pre = root();
         s.post = keccak256("whatever the sequencer claimed");
@@ -413,7 +415,7 @@ contract ExitGovernorTest is Harness {
         Built memory b = build(one(s), 1);
         submit(b);
 
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.WrongKey.selector, alice));
+        vm.expectRevert(abi.encodeWithSelector(Adjudicator.WrongKey.selector, alice));
         gov.challengeTransition(1, opening(b, s, 0), s.body, s.first, s.second, pk(bob));
     }
 
@@ -487,7 +489,7 @@ contract ExitGovernorTest is Harness {
         t2.pre = keccak256("gap");
         Built memory b = build(three(t1, t2, t3), 1);
         submit(b);
-        gov.challengeLink(1, gov.LINK_GAP(), opening(b, t1, 0), opening(b, t2, 1));
+        gov.challengeLink(1, Fraud.LINK_GAP, opening(b, t1, 0), opening(b, t2, 1));
         assertEq(gov.batchCount(), 1);
 
         vm.revertToState(snap);
@@ -496,7 +498,7 @@ contract ExitGovernorTest is Harness {
         honest.header.postRoot = keccak256("end");
         honest.signature = signHeader(honest.header);
         submit(honest);
-        gov.challengeLink(1, gov.LINK_END(), opening(honest, t3, 2), opening(honest, t3, 2));
+        gov.challengeLink(1, Fraud.LINK_END, opening(honest, t3, 2), opening(honest, t3, 2));
         assertEq(gov.batchCount(), 1);
     }
 
@@ -513,8 +515,8 @@ contract ExitGovernorTest is Harness {
         b.signature = signHeader(b.header);
         submit(b);
 
-        ExitGovernor.Opening memory empty = ExitGovernor.Opening(1, 0, 0, 0, leafProof(leaves, 1));
-        gov.challengeLink(1, gov.LINK_EMPTY(), empty, empty);
+        Opening memory empty = Opening(1, 0, 0, 0, leafProof(leaves, 1));
+        gov.challengeLink(1, Fraud.LINK_EMPTY, empty, empty);
         assertEq(gov.batchCount(), 1);
     }
 
@@ -524,7 +526,7 @@ contract ExitGovernorTest is Harness {
         Step memory t2 = stepTransfer(alice, bob, 1 ether);
         Built memory b = build(two(t1, t2), 1);
         submit(b);
-        (uint8 gap, uint8 start) = (gov.LINK_GAP(), gov.LINK_START());
+        (uint8 gap, uint8 start) = (Fraud.LINK_GAP, Fraud.LINK_START);
         vm.expectRevert(ExitGovernor.NoFraud.selector);
         gov.challengeLink(1, gap, opening(b, t1, 0), opening(b, t2, 1));
         vm.expectRevert(ExitGovernor.NoFraud.selector);
@@ -537,7 +539,7 @@ contract ExitGovernorTest is Harness {
         funded(alice, 10 ether);
         Step memory t1 = stepTransfer(alice, bob, 1 ether);
         Built memory b = build(one(t1), 1);
-        ExitGovernor.PlainTransition[] memory p = abi.decode(b.plaintext, (ExitGovernor.PlainTransition[]));
+        PlainTransition[] memory p = abi.decode(b.plaintext, (PlainTransition[]));
         p[0].amount = 9 ether;
         b.plaintext = abi.encode(p);
         b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v1", b.salt, b.plaintext));

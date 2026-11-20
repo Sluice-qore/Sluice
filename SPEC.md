@@ -4,7 +4,7 @@ Status: draft, 20 Nov 2026. The contract (`contracts/src/ExitGovernor.sol`) and 
 
 ## 1. What it is
 
-A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react. Execution happens off chain. An EVM contract on QoreChain holds the escrow and settles batches:
+A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react. Execution happens off chain. An EVM contract on QoreChain, `ExitGovernor`, holds the escrow and settles batches. It hands fraud checks to a stateless `Adjudicator` contract:
 
 - it accepts a batch only with a valid ML-DSA-87 signature from the sequencer;
 - it lets anyone prove a wrong batch during the challenge window;
@@ -258,9 +258,9 @@ The verifier checks the following:
 | `freezeDuration` | 21,600 s |
 | `burstBps` | 200 (2% of escrow) |
 | `refillBpsPerHour` | 2,000 (20% of escrow per hour) |
-| `minBond` | 10 QOR |
+| `minBond` | 5 QOR |
 | `minDeposit` | 1 QOR |
-| `maxTxsPerBatch` | 32 |
+| `maxTxsPerBatch` | 16. The public RPC caps `eth_call` and `eth_estimateGas` at 5,000,000 gas (`evidence/2026-11-20-rpc-gas-cap.txt`). A 16-transaction batch costs about 2.3M gas to submit; 32 transactions would come close to the cap (`contracts/test/Gas.t.sol`) |
 | `resumeQuorum` | equal to the number of watchers |
 
 ## 16. Not covered in version 1

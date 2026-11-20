@@ -1,0 +1,7 @@
+# eth_call gas cap on qorechain-diana's public EVM RPC (https://evm-testnet.qore.host), read-only
+# Run: 2026-11-20T08:33:54Z. Initcode 0x5a5f5260205ff3 returns the GAS opcode's value as its runtime code.
+requested 5000000 gas -> EVM saw 4946884
+requested 10000000 gas -> EVM saw 4946884
+requested 200000000 gas -> EVM saw 4946884
+# 5,000,000 minus 53,007 (21,000 + 32,000 creation + 7 calldata bytes) = 4,946,993 less a few opcode costs: the cap is 5,000,000.
+# Consequence: the monolithic ExitGovernor (22,963-byte runtime, ~4.6M gas of code deposit alone) cannot be simulated or estimated.

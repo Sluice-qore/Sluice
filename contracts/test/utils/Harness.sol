@@ -2,7 +2,9 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
+import {Adjudicator} from "../../src/Adjudicator.sol";
 import {ExitGovernor} from "../../src/ExitGovernor.sol";
+import {AccountProof, Opening, PlainTransition, TxBody} from "../../src/Types.sol";
 import {Hashing} from "../../src/lib/Hashing.sol";
 import {Texts} from "../../src/lib/Texts.sol";
 import {FakeMLDSA, MockPqcKeyStatus, MockPqcVerify} from "../mocks/MockPQC.sol";
@@ -65,12 +67,12 @@ abstract contract Harness is Test {
 
     /// One transition with everything needed to submit or challenge it.
     struct Step {
-        ExitGovernor.TxBody body;
+        TxBody body;
         bytes32 txHash;
         bytes32 pre;
         bytes32 post;
-        ExitGovernor.AccountProof first;
-        ExitGovernor.AccountProof second;
+        AccountProof first;
+        AccountProof second;
     }
 
     struct Built {
@@ -87,6 +89,7 @@ abstract contract Harness is Test {
     string constant CHAIN_ID = "qorechain-diana";
 
     ExitGovernor gov;
+    Adjudicator adjudicator;
     address seq = makeAddr("sequencer");
     address w1 = makeAddr("watcher1");
     address w2 = makeAddr("watcher2");
@@ -107,6 +110,7 @@ abstract contract Harness is Test {
             _register(actors[i]);
             vm.deal(actors[i], 1_000 ether);
         }
+        adjudicator = new Adjudicator();
         gov = new ExitGovernor{value: 10 ether}(config());
     }
 
@@ -117,6 +121,7 @@ abstract contract Harness is Test {
             chainId: CHAIN_ID,
             sequencer: seq,
             watchers: ws,
+            adjudicator: adjudicator,
             resumeQuorum: 2,
             challengePeriod: 3600,
             revealWindow: 1800,
@@ -162,10 +167,10 @@ abstract contract Harness is Test {
         (r,) = SMT.compute(keys, _leaves(), address(0));
     }
 
-    function proofOf(address a) internal view returns (ExitGovernor.AccountProof memory p) {
+    function proofOf(address a) internal view returns (AccountProof memory p) {
         (, bytes32[] memory sib) = SMT.compute(keys, _leaves(), a);
         Acct storage s = acct[a];
-        p = ExitGovernor.AccountProof(a, s.balance, s.nonce, s.exitTotal, sib);
+        p = AccountProof(a, s.balance, s.nonce, s.exitTotal, sib);
     }
 
     // Steps applied to the model
@@ -173,7 +178,7 @@ abstract contract Harness is Test {
     function stepDeposit(uint64 depositIndex) internal returns (Step memory st) {
         (address to, uint256 amount) = gov.depositQueue(depositIndex);
         _touch(to);
-        st.body = ExitGovernor.TxBody(Hashing.KIND_DEPOSIT, address(0), to, amount, 0, depositIndex, "");
+        st.body = TxBody(Hashing.KIND_DEPOSIT, address(0), to, amount, 0, depositIndex, "");
         st.txHash = Hashing.depositTxHash(depositIndex, to, amount);
         st.pre = root();
         st.first = proofOf(to);
@@ -185,7 +190,7 @@ abstract contract Harness is Test {
         _touch(to);
         uint64 nonce = acct[from].nonce;
         bytes memory text = Texts.transfer(address(gov), from, to, amount, nonce);
-        st.body = ExitGovernor.TxBody(Hashing.KIND_TRANSFER, from, to, amount, nonce, 0, sign(from, text));
+        st.body = TxBody(Hashing.KIND_TRANSFER, from, to, amount, nonce, 0, sign(from, text));
         st.txHash = Hashing.userTxHash(text, st.body.signature);
         st.pre = root();
         st.first = proofOf(from);
@@ -199,7 +204,7 @@ abstract contract Harness is Test {
     function stepExit(address from, uint256 amount) internal returns (Step memory st) {
         uint64 nonce = acct[from].nonce;
         bytes memory text = Texts.exit(address(gov), from, amount, nonce);
-        st.body = ExitGovernor.TxBody(Hashing.KIND_EXIT, from, address(0), amount, nonce, 0, sign(from, text));
+        st.body = TxBody(Hashing.KIND_EXIT, from, address(0), amount, nonce, 0, sign(from, text));
         st.txHash = Hashing.userTxHash(text, st.body.signature);
         st.pre = root();
         st.first = proofOf(from);
@@ -214,13 +219,13 @@ abstract contract Harness is Test {
     function build(Step[] memory steps, uint64 depositsEnd) internal view returns (Built memory out) {
         uint256 n = steps.length;
         out.leaves = new bytes32[](n);
-        ExitGovernor.PlainTransition[] memory plain = new ExitGovernor.PlainTransition[](n);
+        PlainTransition[] memory plain = new PlainTransition[](n);
         for (uint256 i; i < n; ++i) {
             Step memory s = steps[i];
             out.leaves[i] = Hashing.transitionLeaf(uint32(i), s.txHash, s.pre, s.post);
-            ExitGovernor.TxBody memory b = s.body;
+            TxBody memory b = s.body;
             plain[i] =
-                ExitGovernor.PlainTransition(b.kind, b.from, b.to, b.amount, b.nonce, b.depositIndex, b.signature, s.pre, s.post);
+                PlainTransition(b.kind, b.from, b.to, b.amount, b.nonce, b.depositIndex, b.signature, s.pre, s.post);
         }
         uint64 index = gov.batchCount();
         out.salt = keccak256(abi.encodePacked("salt", index));
@@ -259,8 +264,8 @@ abstract contract Harness is Test {
         gov.submitBatch(b.header, pk(seq), b.signature, b.sealedPayload);
     }
 
-    function opening(Built memory b, Step memory s, uint256 i) internal pure returns (ExitGovernor.Opening memory) {
-        return ExitGovernor.Opening(uint32(i), s.txHash, s.pre, s.post, leafProof(b.leaves, i));
+    function opening(Built memory b, Step memory s, uint256 i) internal pure returns (Opening memory) {
+        return Opening(uint32(i), s.txHash, s.pre, s.post, leafProof(b.leaves, i));
     }
 
     function leafProof(bytes32[] memory leaves, uint256 index) internal pure returns (bytes32[] memory proof) {

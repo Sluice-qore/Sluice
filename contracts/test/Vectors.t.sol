@@ -2,7 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Test} from "forge-std/Test.sol";
-import {ExitGovernor} from "../src/ExitGovernor.sol";
+import {PlainTransition} from "../src/Types.sol";
 import {Hashing} from "../src/lib/Hashing.sol";
 import {Texts} from "../src/lib/Texts.sol";
 
@@ -35,8 +35,8 @@ contract VectorsTest is Test {
         return Hashing.transitionsRoot(leaf, index, proof, n);
     }
 
-    function decode(bytes calldata data) external pure returns (ExitGovernor.PlainTransition[] memory) {
-        return abi.decode(data, (ExitGovernor.PlainTransition[]));
+    function decode(bytes calldata data) external pure returns (PlainTransition[] memory) {
+        return abi.decode(data, (PlainTransition[]));
     }
 
     function test_texts() public view {
@@ -98,7 +98,7 @@ contract VectorsTest is Test {
         bytes memory data = vm.parseJsonBytes(json, ".plaintext.data");
         assertEq(keccak256(abi.encodePacked("EG.plain.v1", salt, data)), vm.parseJsonBytes32(json, ".plaintext.hash"));
 
-        ExitGovernor.PlainTransition[] memory p = this.decode(data);
+        PlainTransition[] memory p = this.decode(data);
         assertEq(p.length, 3);
         assertEq(p[0].kind, Hashing.KIND_DEPOSIT);
         assertEq(p[0].to, alice);

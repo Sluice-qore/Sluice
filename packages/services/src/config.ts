@@ -29,6 +29,7 @@ export const diana: Network = {
 export interface Deployment {
   network: string;
   rollup: Address;
+  adjudicator: Address;
   deployTx: string;
   deployBlock: number;
   sequencer: Address;

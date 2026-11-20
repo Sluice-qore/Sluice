@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
+import {Adjudicator} from "./Adjudicator.sol";
 import {PQC} from "./lib/PQC.sol";
 import {Texts} from "./lib/Texts.sol";
 import {Hashing} from "./lib/Hashing.sol";
+import {AccountProof, BatchView, Fraud, Opening, TransitionContext, TxBody} from "./Types.sol";
 
 /// @title Exit Governor
 /// @notice A payments rollup bridge that cannot be drained faster than its watchers can react.
@@ -15,6 +17,7 @@ contract ExitGovernor {
         string chainId;
         address sequencer;
         address[] watchers;
+        Adjudicator adjudicator;
         uint8 resumeQuorum;
         uint64 challengePeriod;
         uint64 revealWindow;
@@ -52,45 +55,6 @@ contract ExitGovernor {
         bool revealed;
     }
 
-    struct Opening {
-        uint32 index;
-        bytes32 txHash;
-        bytes32 preRoot;
-        bytes32 postRoot;
-        bytes32[] proof;
-    }
-
-    /// @dev Deposits leave from, nonce and signature empty; transfers and exits leave depositIndex 0.
-    struct TxBody {
-        uint8 kind;
-        address from;
-        address to;
-        uint256 amount;
-        uint64 nonce;
-        uint64 depositIndex;
-        bytes signature;
-    }
-
-    struct AccountProof {
-        address account;
-        uint256 balance;
-        uint64 nonce;
-        uint256 exitTotal;
-        bytes32[] siblings;
-    }
-
-    struct PlainTransition {
-        uint8 kind;
-        address from;
-        address to;
-        uint256 amount;
-        uint64 nonce;
-        uint64 depositIndex;
-        bytes signature;
-        bytes32 preRoot;
-        bytes32 postRoot;
-    }
-
     struct Deposit {
         address to;
         uint256 amount;
@@ -111,21 +75,8 @@ contract ExitGovernor {
     uint8 public constant REASON_DATA_UNAVAILABLE = 2;
     uint8 public constant REASON_MANUAL = 3;
 
-    uint8 public constant LINK_START = 1;
-    uint8 public constant LINK_END = 2;
-    uint8 public constant LINK_GAP = 3;
-    uint8 public constant LINK_EMPTY = 4;
-
-    uint8 public constant FRAUD_INVALID_TX = 1;
-    uint8 public constant FRAUD_WRONG_POST_ROOT = 2;
-    uint8 public constant FRAUD_BAD_START = 3;
-    uint8 public constant FRAUD_BAD_END = 4;
-    uint8 public constant FRAUD_BROKEN_CHAIN = 5;
-    uint8 public constant FRAUD_EMPTY_LEAF = 6;
-    uint8 public constant FRAUD_DATA_MISMATCH = 7;
-    uint8 public constant FRAUD_UNREVEALED = 8;
-
     address public immutable sequencer;
+    Adjudicator public immutable adjudicator;
     uint8 public immutable resumeQuorum;
     uint64 public immutable challengePeriod;
     uint64 public immutable revealWindow;
@@ -205,13 +156,10 @@ contract ExitGovernor {
     error NoSuchBatch(uint64 index);
     error BatchIsFinal(uint64 index);
     error NotFinal(uint64 index);
-    error BadOpening();
-    error BodyMismatch();
     error ProofMismatch();
     error NoFraud();
     error PlaintextMismatch();
     error NoRevealPending(uint64 index);
-    error OutOfGas();
     error NothingToClaim();
     error PayoutsFrozen(uint64 until);
     error NotFrozen();
@@ -239,6 +187,7 @@ contract ExitGovernor {
                         || ch == "_" || ch == "-")
             ) revert BadConfig();
         }
+        if (address(c.adjudicator).code.length == 0) revert BadConfig();
         if (c.watchers.length == 0 || c.watchers.length > 16) revert BadConfig();
         if (c.resumeQuorum == 0 || c.resumeQuorum > c.watchers.length) revert BadConfig();
         if (c.challengePeriod == 0 || c.revealWindow == 0 || c.freezeDuration == 0) revert BadConfig();
@@ -250,6 +199,7 @@ contract ExitGovernor {
 
         signingPrefix = bytes.concat("qorechain-msg-v1|", id, "|");
         sequencer = c.sequencer;
+        adjudicator = c.adjudicator;
         resumeQuorum = c.resumeQuorum;
         challengePeriod = c.challengePeriod;
         revealWindow = c.revealWindow;
@@ -349,11 +299,7 @@ contract ExitGovernor {
         );
     }
 
-    /// @notice Re-execute one transition. Rejects the batch if the transaction breaks a rule or
-    /// the post root is wrong; reverts if the challenger's own data does not check out.
-    /// @param first Deposit: recipient against the pre root. Transfer or exit: sender against the pre root.
-    /// @param second Transfer: recipient against the root after the sender's update. Unused otherwise.
-    /// @param pubkey The sender's bound ML-DSA-87 key, for transfers and exits.
+    /// @notice Prove one transition wrong. See Adjudicator.checkTransition for the arguments.
     function challengeTransition(
         uint64 b,
         Opening calldata t,
@@ -363,136 +309,24 @@ contract ExitGovernor {
         bytes calldata pubkey
     ) external nonReentrant {
         Batch storage bt = _challengeable(b);
-        _checkOpening(bt, t);
-        uint64 nDep = bt.depositsEnd - bt.depositsStart;
-
-        if (txb.kind == Hashing.KIND_DEPOSIT) {
-            if (Hashing.depositTxHash(txb.depositIndex, txb.to, txb.amount) != t.txHash) revert BodyMismatch();
-            if (t.index >= nDep || txb.depositIndex != bt.depositsStart + t.index) {
-                return _reject(b, FRAUD_INVALID_TX);
-            }
-            Deposit storage d = depositQueue[txb.depositIndex];
-            if (d.to != txb.to || d.amount != txb.amount) return _reject(b, FRAUD_INVALID_TX);
-            _requireLeaf(first, txb.to, t.preRoot);
-            if (first.balance > type(uint256).max - txb.amount) return _reject(b, FRAUD_INVALID_TX);
-            bytes32 post = Hashing.stateRoot(
-                txb.to,
-                Hashing.accountLeaf(txb.to, first.balance + txb.amount, first.nonce, first.exitTotal),
-                first.siblings
-            );
-            if (post != t.postRoot) return _reject(b, FRAUD_WRONG_POST_ROOT);
-            revert NoFraud();
-        }
-
-        if (txb.kind != Hashing.KIND_TRANSFER && txb.kind != Hashing.KIND_EXIT) revert BodyMismatch();
-        bytes memory text = txb.kind == Hashing.KIND_TRANSFER
-            ? Texts.transfer(address(this), txb.from, txb.to, txb.amount, txb.nonce)
-            : Texts.exit(address(this), txb.from, txb.amount, txb.nonce);
-        if (Hashing.userTxHash(text, txb.signature) != t.txHash) revert BodyMismatch();
-
-        if (t.index < nDep || txb.amount == 0 || txb.amount % UQOR != 0) return _reject(b, FRAUD_INVALID_TX);
-        if (txb.kind == Hashing.KIND_TRANSFER && (txb.to == txb.from || txb.to == address(0))) {
-            return _reject(b, FRAUD_INVALID_TX);
-        }
-
-        _requireLeaf(first, txb.from, t.preRoot);
-        if (txb.nonce != first.nonce || txb.amount > first.balance || first.nonce == type(uint64).max) {
-            return _reject(b, FRAUD_INVALID_TX);
-        }
-        uint256 exitTotal = first.exitTotal;
-        if (txb.kind == Hashing.KIND_EXIT) {
-            if (exitTotal > type(uint256).max - txb.amount) return _reject(b, FRAUD_INVALID_TX);
-            exitTotal += txb.amount;
-        }
-
-        bytes32 kh = keyHash[txb.from];
-        if (kh == 0) return _reject(b, FRAUD_INVALID_TX);
-        if (keccak256(pubkey) != kh) revert WrongKey(txb.from);
-        if (!PQC.verify(pubkey, txb.signature, bytes.concat(signingPrefix, text))) {
-            return _reject(b, FRAUD_INVALID_TX);
-        }
-
-        bytes32 root = Hashing.stateRoot(
-            txb.from,
-            Hashing.accountLeaf(txb.from, first.balance - txb.amount, first.nonce + 1, exitTotal),
-            first.siblings
-        );
-        if (txb.kind == Hashing.KIND_TRANSFER) {
-            _requireLeaf(second, txb.to, root);
-            if (second.balance > type(uint256).max - txb.amount) return _reject(b, FRAUD_INVALID_TX);
-            root = Hashing.stateRoot(
-                txb.to,
-                Hashing.accountLeaf(txb.to, second.balance + txb.amount, second.nonce, second.exitTotal),
-                second.siblings
-            );
-        }
-        if (root != t.postRoot) return _reject(b, FRAUD_WRONG_POST_ROOT);
-        revert NoFraud();
+        Deposit memory d;
+        if (txb.depositIndex < depositQueue.length) d = depositQueue[txb.depositIndex];
+        TransitionContext memory ctx =
+            TransitionContext(address(this), signingPrefix, _view(bt), d.to, d.amount, keyHash[txb.from]);
+        _settle(b, adjudicator.checkTransition(ctx, t, txb, first, second, pubkey));
     }
 
     /// @notice Prove the transitions do not chain from prevRoot to postRoot, or that a leaf is empty.
     function challengeLink(uint64 b, uint8 kind, Opening calldata x, Opening calldata y) external nonReentrant {
         Batch storage bt = _challengeable(b);
-        if (kind == LINK_START) {
-            _checkOpening(bt, x);
-            if (x.index != 0) revert BadOpening();
-            if (x.preRoot != bt.prevRoot) return _reject(b, FRAUD_BAD_START);
-        } else if (kind == LINK_END) {
-            _checkOpening(bt, x);
-            if (x.index != bt.txCount - 1) revert BadOpening();
-            if (x.postRoot != bt.postRoot) return _reject(b, FRAUD_BAD_END);
-        } else if (kind == LINK_GAP) {
-            _checkOpening(bt, x);
-            _checkOpening(bt, y);
-            if (y.index != x.index + 1) revert BadOpening();
-            if (y.preRoot != x.postRoot) return _reject(b, FRAUD_BROKEN_CHAIN);
-        } else if (kind == LINK_EMPTY) {
-            if (x.index >= bt.txCount) revert BadOpening();
-            if (Hashing.transitionsRoot(bytes32(0), x.index, x.proof, bt.txCount) != bt.transitionsRoot) {
-                revert BadOpening();
-            }
-            return _reject(b, FRAUD_EMPTY_LEAF);
-        } else {
-            revert BadOpening();
-        }
-        revert NoFraud();
+        _settle(b, adjudicator.checkLink(_view(bt), kind, x, y));
     }
 
     /// @notice Prove that the batch's committed plaintext does not rebuild its transitions.
     function challengeData(uint64 b, bytes32 salt, bytes calldata plaintext) external nonReentrant {
         Batch storage bt = _challengeable(b);
         if (keccak256(abi.encodePacked("EG.plain.v1", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
-        uint256 gasBefore = gasleft();
-        try this.decodePlaintext(plaintext) returns (PlainTransition[] memory ts) {
-            if (ts.length != bt.txCount) return _reject(b, FRAUD_DATA_MISMATCH);
-            bytes32[] memory leaves = new bytes32[](ts.length);
-            for (uint256 i; i < ts.length; ++i) {
-                PlainTransition memory p = ts[i];
-                bytes32 h;
-                if (p.kind == Hashing.KIND_DEPOSIT) {
-                    h = Hashing.depositTxHash(p.depositIndex, p.to, p.amount);
-                } else if (p.kind == Hashing.KIND_TRANSFER) {
-                    h = Hashing.userTxHash(Texts.transfer(address(this), p.from, p.to, p.amount, p.nonce), p.signature);
-                } else if (p.kind == Hashing.KIND_EXIT) {
-                    h = Hashing.userTxHash(Texts.exit(address(this), p.from, p.amount, p.nonce), p.signature);
-                } else {
-                    return _reject(b, FRAUD_DATA_MISMATCH);
-                }
-                // forge-lint: disable-next-line(unsafe-typecast)
-                leaves[i] = Hashing.transitionLeaf(uint32(i), h, p.preRoot, p.postRoot); // i < txCount <= 1024
-            }
-            if (Hashing.transitionsRootOf(leaves) != bt.transitionsRoot) return _reject(b, FRAUD_DATA_MISMATCH);
-            revert NoFraud();
-        } catch {
-            // A decode that ran out of gas says nothing about the data.
-            if (gasleft() < gasBefore / 64) revert OutOfGas();
-            return _reject(b, FRAUD_DATA_MISMATCH);
-        }
-    }
-
-    /// @dev External so challengeData can catch a plaintext that does not decode.
-    function decodePlaintext(bytes calldata plaintext) external pure returns (PlainTransition[] memory) {
-        return abi.decode(plaintext, (PlainTransition[]));
+        _settle(b, adjudicator.checkData(address(this), _view(bt), plaintext));
     }
 
     function revealPlaintext(uint64 b, bytes32 salt, bytes calldata plaintext) external {
@@ -509,7 +343,7 @@ contract ExitGovernor {
         if (b >= batchCount) revert NoSuchBatch(b);
         Batch storage bt = batches[b];
         if (bt.revealDeadline == 0 || bt.revealed || block.timestamp <= bt.revealDeadline) revert NoRevealPending(b);
-        _reject(b, FRAUD_UNREVEALED);
+        _reject(b, Fraud.UNREVEALED);
     }
 
     /// @notice Queue the unclaimed part of an account's exit total, proven against a final batch.
@@ -709,16 +543,13 @@ contract ExitGovernor {
         return batches[b];
     }
 
-    function _checkOpening(Batch storage bt, Opening calldata t) internal view {
-        if (t.index >= bt.txCount) revert BadOpening();
-        bytes32 leaf = Hashing.transitionLeaf(t.index, t.txHash, t.preRoot, t.postRoot);
-        if (Hashing.transitionsRoot(leaf, t.index, t.proof, bt.txCount) != bt.transitionsRoot) revert BadOpening();
+    function _view(Batch storage bt) internal view returns (BatchView memory) {
+        return BatchView(bt.prevRoot, bt.postRoot, bt.transitionsRoot, bt.txCount, bt.depositsStart, bt.depositsEnd);
     }
 
-    function _requireLeaf(AccountProof calldata p, address expected, bytes32 root) internal pure {
-        if (p.account != expected) revert ProofMismatch();
-        bytes32 leaf = Hashing.accountLeaf(p.account, p.balance, p.nonce, p.exitTotal);
-        if (Hashing.stateRoot(p.account, leaf, p.siblings) != root) revert ProofMismatch();
+    function _settle(uint64 b, uint8 fraud) internal {
+        if (fraud == Fraud.NONE) revert NoFraud();
+        _reject(b, fraud);
     }
 
     function _nextPendingReveal(uint64 from) internal view returns (uint64) {
