@@ -1,8 +1,9 @@
 import { createPublicClient, createWalletClient, defineChain, http } from "viem";
 import type { Abi, ContractFunctionArgs, ContractFunctionName, Hash, TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { adjudicatorAbi, exitGovernorAbi, getLogsChunked } from "@exitgov/core";
 import type { Address } from "@exitgov/core";
-import { adjudicatorAbi, adjudicatorBytecode, exitGovernorAbi, exitGovernorBytecode } from "./artifact.js";
+import { adjudicatorBytecode, exitGovernorBytecode } from "./artifact.js";
 import { diana } from "./config.js";
 import type { Actor } from "./keys.js";
 
@@ -42,6 +43,16 @@ export async function write<F extends Writable>(
   const hash = await walletFor(actor).writeContract({ ...request, gasPrice } as never);
   return confirm(hash);
 }
+
+/** The first line of an error, with the HTTP status or transport detail when the RPC refused it. */
+export function errorText(e: unknown): string {
+  const lines = (e instanceof Error ? e.message : String(e)).split("\n").map((l) => l.trim());
+  const extra = lines.filter((l) => l.startsWith("Status:") || l.startsWith("Details:"));
+  return extra.length ? `${lines[0]} (${extra.join("; ")})` : lines[0]!;
+}
+
+export const getLogs = (address: Address, fromBlock: bigint, toBlock: bigint) =>
+  getLogsChunked(publicClient, address, fromBlock, toBlock);
 
 export async function confirm(hash: Hash): Promise<TransactionReceipt> {
   const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 120_000 });

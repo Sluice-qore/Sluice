@@ -1,18 +1,25 @@
-import { bytesToHex, decodeFunctionData, parseEventLogs } from "viem";
+import { bytesToHex, decodeFunctionData, formatEther, parseEventLogs } from "viem";
 import type { Hex, Log } from "viem";
-import { alarmText, checkBatch, RollupState, signText } from "@exitgov/core";
+import { alarmText, checkBatch, exitGovernorAbi, RollupState, signText } from "@exitgov/core";
 import type { Address, BatchHeader, Verdict } from "@exitgov/core";
-import { exitGovernorAbi } from "./artifact.js";
-import { publicClient, read, write } from "./chain.js";
+import { errorText, getLogs, publicClient, read, write } from "./chain.js";
 import { diana, loadDeployment } from "./config.js";
-import { HttpError, serve } from "./http.js";
+import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import type { Actor } from "./keys.js";
-import { openWindow, windowLive } from "./native.js";
+import { txQueue } from "./native.js";
 import { BoundKeys, depositAt, openBatch, senders } from "./rollup.js";
 
 const REASON_INVARIANT = 1;
 const REASON_DATA_UNAVAILABLE = 2;
+const WINDOW_UQOR = 2_000_000n;
+const PAY_CHECK_MS = 60_000;
+// Keepers on several watchtowers would race for the same payout. Each starts this much later than
+// the one before it in the deployment's watcher list, so the first payout lands before the next look.
+const KEEPER_STAGGER_MS = 20_000;
+// A relayed claim costs the watchtower about 0.03 QOR of gas. Smaller claims are better sent by
+// their owner: claimExit is open to anyone.
+const MIN_RELAYED_CLAIM = 10n ** 17n;
 
 export async function runWatchtower(name: string, port: number, intervalMs: number) {
   const d = loadDeployment();
@@ -26,27 +33,72 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const unreadable = new Map<bigint, { header: BatchHeader; block: bigint }>();
   const alarmed = new Set<string>();
   let fromBlock = BigInt(d.deployBlock);
+  const send = txQueue(me, WINDOW_UQOR, [d.rollup], log);
+
+  /**
+   * Pays queued exits from the budget: a nearly full bucket, or whatever empties the queue. Smaller
+   * payouts only spend gas, and processQueue does not revert when there is nothing to pay.
+   */
+  const payQueue = async () => {
+    if (BigInt(Math.floor(Date.now() / 1000)) < ((await read(d.rollup, "frozenUntil")) as bigint)) return;
+    const worthIt = async () => {
+      const [{ result }, [available, capacity]] = await Promise.all([
+        publicClient.simulateContract({ address: d.rollup, abi: exitGovernorAbi, functionName: "processQueue", args: [16n], account: me.evm }),
+        read(d.rollup, "budgetNow") as Promise<readonly [bigint, bigint, bigint]>,
+      ]);
+      return result > 0n && (result < available || available * 20n >= capacity * 19n);
+    };
+    if (!(await worthIt())) return;
+    const r = await send(async () => ((await worthIt()) ? write(me, d.rollup, "processQueue", [16n]) : null));
+    if (!r) return;
+    const paid = parseEventLogs({ abi: exitGovernorAbi, logs: r.logs, eventName: "ExitPaid" }).reduce((sum, e) => sum + e.args.amount, 0n);
+    log(`paid ${formatEther(paid)} QOR of queued exits: tx ${r.transactionHash}`);
+  };
 
   serve(port, {
     "GET /proof": (_req, url) => {
-      const a = url.pathname.split("/")[2]?.toLowerCase() as Address;
+      const a = addressParam(url.pathname.split("/")[2]);
       const b = BigInt(url.searchParams.get("batch") ?? next - 1n);
       const s = snapshots.get(b);
       if (!s) throw new HttpError(404, `no verified state for batch ${b}`);
       return { batch: b, root: s.root(), proof: s.proof(a), servedBy: me.evm };
     },
     "GET /status": () => ({ verified: next, root: state.root(), unreadable: [...unreadable.keys()] }),
+    // Claims an account's exits against the newest final batch this watchtower verified, then pays
+    // the queue. The payout always goes to the account, so relaying costs it nothing but gas.
+    "POST /claim": async (_req, _url, body) => {
+      const account = addressParam((body as { account?: string }).account);
+      let b = next - 1n;
+      while (b >= 0n && !(await read(d.rollup, "isFinal", [b]))) b--;
+      if (b < 0n) throw new HttpError(409, "no batch this watchtower has verified is final yet");
+      const proof = snapshots.get(b)!.proof(account);
+      const exitTotal = BigInt(proof.exitTotal);
+      const claimed = (await read(d.rollup, "claimedTotal", [account])) as bigint;
+      if (exitTotal <= claimed) {
+        throw new HttpError(409, `nothing to claim yet: by final batch ${b} this account had sent ${formatEther(exitTotal)} QOR to exit, and ${formatEther(claimed)} QOR is claimed`);
+      }
+      if (exitTotal - claimed < MIN_RELAYED_CLAIM) {
+        throw new HttpError(409, `this watchtower relays claims of ${formatEther(MIN_RELAYED_CLAIM)} QOR or more; call claimExit yourself for less`);
+      }
+      const args = [account, b, BigInt(proof.balance), BigInt(proof.nonce), exitTotal, proof.siblings] as const;
+      const r = await send(() => write(me, d.rollup, "claimExit", args)).catch((e: unknown) => {
+        throw new HttpError(502, `the claim was not sent: ${errorText(e)}`);
+      });
+      log(`claimed ${formatEther(exitTotal - claimed)} QOR for ${account} against batch ${b}: tx ${r.transactionHash}`);
+      payQueue().catch((e: unknown) => log(`paying the queue failed: ${errorText(e)}`));
+      return { batch: b, amount: exitTotal - claimed, tx: r.transactionHash };
+    },
   });
-
-  if (!(await windowLive(me))) log(`EVM window opened: ${await openWindow(me, 1_000_000n)}`);
 
   const alarm = async (b: bigint, reason: number, why: string) => {
     const key = `${b}:${reason}`;
     if (alarmed.has(key)) return;
     alarmed.add(key);
-    const seq = (await read(d.rollup, "alarmSeq", [me.evm])) as bigint;
-    const sig = signText(me.pq, diana.chainId, alarmText(d.rollup, me.evm, b, reason, seq));
-    const r = await write(me, d.rollup, "raiseAlarm", [me.evm, b, reason, seq, bytesToHex(me.pq.publicKey), sig]);
+    const r = await send(async () => {
+      const seq = (await read(d.rollup, "alarmSeq", [me.evm])) as bigint;
+      const sig = signText(me.pq, diana.chainId, alarmText(d.rollup, me.evm, b, reason, seq));
+      return write(me, d.rollup, "raiseAlarm", [me.evm, b, reason, seq, bytesToHex(me.pq.publicKey), sig]);
+    });
     log(`ALARM reason ${reason} on batch ${b} (${why}): block ${r.blockNumber}, tx ${r.transactionHash}`);
   };
 
@@ -74,7 +126,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     if (v.kind === "unavailable") return alarm(b, REASON_DATA_UNAVAILABLE, v.reason);
     log(`batch ${b} is wrong: ${v.reason}`);
     if (await read(d.rollup, "isFinal", [b])) return alarm(b, REASON_INVARIANT, `final batch is wrong: ${v.reason}`);
-    const r = await challenge(me, d.rollup, b, v);
+    const r = await send(() => challenge(me, d.rollup, b, v));
     const [submitted, caught] = await Promise.all([publicClient.getBlock({ blockNumber: block }), publicClient.getBlock({ blockNumber: r.blockNumber })]);
     log(`challenged batch ${b}: block ${r.blockNumber}, ${r.blockNumber - block} blocks and ${caught.timestamp - submitted.timestamp} s after it landed, tx ${r.transactionHash}`);
   };
@@ -130,18 +182,20 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     try {
       const head = await publicClient.getBlockNumber();
       if (head < fromBlock) return;
-      const logs = await publicClient.getLogs({ address: d.rollup, fromBlock, toBlock: head });
+      const logs = await getLogs(d.rollup, fromBlock, head);
       const events = parseEventLogs({ abi: exitGovernorAbi, logs }) as unknown as (Log & { eventName: string; args: Record<string, unknown> })[];
       for (const ev of events) await onLog(ev);
       fromBlock = head + 1n;
     } catch (e) {
-      log(`tick failed: ${(e as Error).message.split("\n")[0]}`);
+      log(`tick failed: ${errorText(e)}`);
     } finally {
       busy = false;
     }
   };
   log(`watching ${d.rollup} from block ${fromBlock}, serving proofs on :${port}`);
   setInterval(tick, intervalMs);
+  const keeper = () => payQueue().catch((e: unknown) => log(`paying the queue failed: ${errorText(e)}`));
+  setTimeout(() => setInterval(keeper, PAY_CHECK_MS), Math.max(0, d.watchers.map((w) => w.toLowerCase()).indexOf(me.evm)) * KEEPER_STAGGER_MS);
   await tick();
 }
 

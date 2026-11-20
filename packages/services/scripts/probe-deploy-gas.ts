@@ -1,7 +1,8 @@
 // Read-only: simulates the ExitGovernor creation with eth_call. The adjudicator slot points at an
 // existing contract (QoreRollup's) because the constructor only checks that it has code.
 import { encodeDeployData } from "viem";
-import { exitGovernorAbi, exitGovernorBytecode } from "../src/artifact.js";
+import { exitGovernorAbi } from "@exitgov/core";
+import { exitGovernorBytecode } from "../src/artifact.js";
 import { publicClient } from "../src/chain.js";
 import { diana } from "../src/config.js";
 import { loadActor } from "../src/keys.js";

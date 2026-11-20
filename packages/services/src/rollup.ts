@@ -2,11 +2,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { open, seal } from "@qorechain/qoreseal";
 import { qoreAddresses } from "@qorechain/sdk";
-import { bytesToHex, concat, decodeFunctionData, hexToBytes, keccak256, parseEventLogs, toHex } from "viem";
-import type { Hash, Hex } from "viem";
-import { checkBatch, decodePlaintext, KIND_DEPOSIT, RollupState } from "@exitgov/core";
+import { bytesToHex, concat, hexToBytes, keccak256, toHex } from "viem";
+import type { Hex } from "viem";
+import { checkBatch, decodePlaintext, KIND_DEPOSIT, RollupState, submittedBatches } from "@exitgov/core";
 import type { Address, BatchHeader, Rules } from "@exitgov/core";
-import { exitGovernorAbi } from "./artifact.js";
 import { publicClient, read } from "./chain.js";
 import { diana, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
@@ -54,28 +53,6 @@ export class BoundKeys {
 export async function depositAt(rollup: Address, index: bigint): Promise<{ to: Address; amount: bigint }> {
   const [to, amount] = (await read(rollup, "depositQueue", [index])) as readonly [Address, bigint];
   return { to: to.toLowerCase() as Address, amount };
-}
-
-export interface SubmittedBatch {
-  header: BatchHeader;
-  sealedPayload: Hex;
-  txHash: Hash;
-  block: bigint;
-}
-
-/** The submitBatch calls behind BatchSubmitted events from `fromBlock` on, in order. */
-export async function submittedBatches(rollup: Address, fromBlock: bigint): Promise<SubmittedBatch[]> {
-  const logs = await publicClient.getLogs({ address: rollup, fromBlock, toBlock: "latest" });
-  const events = parseEventLogs({ abi: exitGovernorAbi, logs, eventName: "BatchSubmitted" });
-  const out: SubmittedBatch[] = [];
-  for (const ev of events) {
-    const tx = await publicClient.getTransaction({ hash: ev.transactionHash });
-    const call = decodeFunctionData({ abi: exitGovernorAbi, data: tx.input });
-    if (call.functionName !== "submitBatch") continue;
-    const [h, , , sealedPayload] = call.args as readonly [BatchHeader, Hex, Hex, Hex];
-    out.push({ header: { ...h, txCount: Number(h.txCount) }, sealedPayload, txHash: ev.transactionHash, block: ev.blockNumber });
-  }
-  return out;
 }
 
 /** The ML-KEM-1024 keys the recipients published in the chain's KEM registry. */
@@ -127,7 +104,7 @@ export async function rebuildFromSaved(d: Deployment, keys: BoundKeys) {
   let state = new RollupState(d.rollup);
   const snapshots = new Map<bigint, RollupState>();
   const count = (await read(d.rollup, "batchCount")) as bigint;
-  const onChain = await submittedBatches(d.rollup, BigInt(d.deployBlock));
+  const onChain = await submittedBatches(publicClient, d.rollup, BigInt(d.deployBlock));
   for (let i = 0n; i < count; i++) {
     const live = onChain.filter((b) => b.header.index === i).at(-1);
     if (!live || !existsSync(savedBatchFile(i))) throw new Error(`no saved plaintext for live batch ${i}`);

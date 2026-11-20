@@ -98,8 +98,44 @@ export async function registerKemKey(actor: Actor): Promise<string> {
   return send(actor, [m], 1_200_000n, "hybrid");
 }
 
-/** Opens an EVM window for the actor's own service transactions. */
-export async function openWindow(actor: Actor, maxValueUqor: bigint): Promise<string> {
-  const m = openEvmWindowMsg({ sender: actor.cosmos, blocks: 17_280, maxTxs: 1_000, maxValue: maxValueUqor.toString() });
+/** Opens an EVM window for the actor's own transactions, narrowed to `targets` when given. */
+export async function openWindow(actor: Actor, maxValueUqor: bigint, targets: readonly string[] = []): Promise<string> {
+  const m = openEvmWindowMsg({
+    sender: actor.cosmos,
+    blocks: 17_280,
+    maxTxs: 1_000,
+    maxValue: maxValueUqor.toString(),
+    allowedTargets: [...targets],
+  });
   return send(actor, [m], 1_000_000n, "hybrid");
+}
+
+/**
+ * For the long-running services, whose keys are hot anyway: opens a fresh window, narrowed to
+ * `targets`, when the current one is closed, narrowed differently, close to expiry, or down to a
+ * quarter of its value. Opening replaces the old window.
+ */
+export async function ensureWindow(actor: Actor, maxValueUqor: bigint, targets: readonly string[]): Promise<string | null> {
+  const w = await fetchEvmWindow({ rest: diana.rest, address: actor.cosmos });
+  const same =
+    w.allowedTargets.length === targets.length && targets.every((t) => w.allowedTargets.some((x) => x.toLowerCase() === t.toLowerCase()));
+  if (w.live && same && w.remainingValue * 4n >= maxValueUqor && w.remainingBlocks > 600n && w.remainingTxs > 0n) return null;
+  return openWindow(actor, maxValueUqor, targets);
+}
+
+/**
+ * Sends a service's transactions one at a time, each inside a live window. Two in flight would
+ * read the same nonce, and opening a window advances it.
+ */
+export function txQueue(actor: Actor, maxValueUqor: bigint, targets: readonly string[], log: (msg: string) => void) {
+  let last: Promise<unknown> = Promise.resolve();
+  return <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = last.then(async () => {
+      const opened = await ensureWindow(actor, maxValueUqor, targets);
+      if (opened) log(`EVM window opened: up to ${maxValueUqor / 1_000_000n} QOR, calls to ${targets.join(", ")} only: ${opened}`);
+      return fn();
+    });
+    last = run.catch(() => undefined);
+    return run;
+  };
 }

@@ -1,0 +1,23 @@
+{
+  "name": "@exitgov/web",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Exit Governor web page: live board, receipt check and QoreX signing.",
+  "license": "MIT",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@exitgov/core": "workspace:*",
+    "@qorechain/evm": "0.14.0",
+    "viem": "2.57.16"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2",
+    "vite": "8.3.6"
+  }
+}

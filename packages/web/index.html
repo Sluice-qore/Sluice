@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Exit Governor</title>
+    <meta name="description" content="A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232f4da8'/%3E%3Cpath d='M4 8h8M9 5l3 3-3 3' stroke='white' stroke-width='1.6' fill='none'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="./src/style.css" />
+  </head>
+  <body>
+    <header>
+      <h1>Exit Governor</h1>
+      <p class="lede">A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react.</p>
+      <p class="sub">
+        Batches need the sequencer's ML-DSA-87 signature, anyone can prove a batch wrong, and exits leave through a budget a
+        watcher can freeze. Live on QoreChain testnet; everything below is read from the chain when the page loads.
+        Contract <code id="rollup"></code>.
+      </p>
+    </header>
+
+    <main>
+      <section>
+        <h2>Right now</h2>
+        <div id="board"><p>Reading the contract…</p></div>
+      </section>
+
+      <section>
+        <h2>What happened</h2>
+        <p class="note">
+          Every event the contract has emitted, newest first. On 20 Nov the sequencer's real key signed a batch that minted
+          3 QOR out of nothing; look for the batch that was proven wrong.
+        </p>
+        <div id="timeline"><p>Reading events…</p></div>
+      </section>
+
+      <section>
+        <h2>Check a settlement receipt</h2>
+        <p class="note">
+          A receipt says an account's exit total is settled. This page rebuilds the signed batch text, checks the
+          sequencer's ML-DSA-87 signature in your browser, asks the chain whether that key is the one the contract bound
+          and whether the batch is final, and checks the account's state proof.
+        </p>
+        <form id="receipt-form" class="row">
+          <label>Account <input id="r-account" size="44" value="0xd06f15ae45224ec3d19bf8bc283318dd01b41e31" /></label>
+          <label>Batch <input id="r-batch" size="4" /></label>
+          <label class="check"><input type="checkbox" id="r-tamper" /> change one digit first</label>
+          <button>Check</button>
+          <button type="button" id="r-download" disabled>Download receipt</button>
+          <label class="file">or a receipt file <input type="file" id="r-file" accept="application/json" /></label>
+        </form>
+        <p class="note">The account above is alice, a test account from our live run. Any account in the rollup works.</p>
+        <div id="receipt"></div>
+      </section>
+
+      <section>
+        <h2>Use it with QoreX</h2>
+        <p class="note">
+          Your rollup account is your QoreChain account. QoreX signs transfers and exits with the account's ML-DSA-87
+          key: you see the exact text before you approve it, and the contract checks the same bytes if anyone
+          challenges the batch.
+        </p>
+        <div class="row"><button id="connect">Connect QoreX</button></div>
+        <div id="wallet"></div>
+
+        <h3>Deposit</h3>
+        <p class="note">
+          A deposit is an EVM transaction, so it goes through an EVM wallet that holds the same account, such as
+          MetaMask, while the account has an EVM window open. Open one in QoreX or the QoreChain Dashboard.
+        </p>
+        <form id="deposit-form" class="row">
+          <label>Amount <input id="d-amount" size="8" placeholder="QOR" /></label>
+          <button>Deposit</button>
+        </form>
+
+        <h3>Send or exit</h3>
+        <form id="send-form" class="row">
+          <label>To <input id="s-to" size="44" placeholder="0x…" /></label>
+          <label>Amount <input id="s-amount" size="8" placeholder="QOR" /></label>
+          <button>Sign and send</button>
+        </form>
+        <form id="exit-form" class="row">
+          <label>Exit <input id="e-amount" size="8" placeholder="QOR" /></label>
+          <button>Sign exit</button>
+        </form>
+        <p class="note">
+          An exit leaves the rollup in the next batch. Once that batch is final, claim it above; the exit budget then
+          pays it to this account on QoreChain.
+        </p>
+        <div id="sign-out"></div>
+      </section>
+    </main>
+
+    <footer>
+      <p>
+        Testnet only. The contract checks post-quantum signatures, but EVM transactions themselves are signed with
+        secp256k1, and QoreChain's validators use ed25519. The threat model, the spec and every transaction hash are in
+        the repository.
+      </p>
+    </footer>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

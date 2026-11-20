@@ -15,7 +15,8 @@ What Exit Governor protects, whom it trusts for what, and what each attack achie
 |---|---|---|
 | QoreChain consensus | Ordering and including transactions; running `pqcVerify` and `pqcKeyStatus` correctly | Nothing more. Its validators sign with ed25519, which is classical |
 | Sequencer | Liveness: including transactions and posting batches | Correctness. Every batch is checkable, and a wrong one costs its bond |
-| Watchers (2, run by the team) | Being online within the challenge window, and not abusing the freeze | Moving funds. They cannot |
+| Watchers (2, run by the team) | Being online within the challenge window, and not abusing the freeze. Relaying claims and paying the queue, which anyone else can also do | Moving funds. They cannot: a relayed claim and a payout go to the account, never the caller |
+| The web page and its server | Showing the page's real code | The state it shows. Balances, events and finality are read from the chain; receipts are checked in the browser, and a wrong proof from a watchtower fails that check |
 | Auditor | Nothing on chain | |
 | Users | Their own keys | |
 
@@ -33,7 +34,8 @@ The safety of anything beyond the exit budget rests on **at least one honest wat
 | Sequencer commits data that does not match its transitions | `challengeData` rebuilds the transitions from the revealed or decrypted plaintext and rejects the batch |
 | Sequencer censors a user | **Not handled.** The user's balance stays in the rollup until the sequencer includes their exit. Forced inclusion and an escape hatch are the next piece of work |
 | Sequencer stops | Exits already in final batches can still be claimed and paid, since anyone may call `claimExit` and `processQueue`. Other balances are stuck. This is the same gap as above |
-| Watcher offline | A wrong batch can finalize. Exits from it leave no faster than the budget allows until a watcher notices and freezes. A second watcher reduces the risk; both are currently run by the team |
+| Watcher offline | A wrong batch can finalize. Exits from it leave no faster than the budget allows until a watcher notices and freezes. A second watcher reduces the risk; both are currently run by the team. **Measured:** the public RPC both watchers read from refused all their requests for 6 minutes and then 3 (row 29). That is well inside the one-hour window, but it lengthens the freeze reaction; a watcher on its own node avoids the dependency |
+| A service's classical key stolen | The sequencer's and watchers' EVM windows admit calls to `ExitGovernor` only, within a value cap (20 and 2 QOR). Through the EVM lane the thief can do what the contract allows that address; batches, alarms and resumes still need the service's ML-DSA-87 key. Opening a wider window needs the hybrid signature too |
 | Watcher compromised | It can freeze payouts for 6 hours and renew the freeze, and it can force a reveal that makes a batch public. It cannot move funds, resume, or drop a claim alone; those need every watcher. With a 2-of-2 quorum, one compromised watcher can stall exits indefinitely. This trades liveness for safety, on purpose |
 | False challenges | A challenge that proves nothing reverts and costs only the challenger's gas. A challenger's own bad data (a wrong key, a proof that does not open) also reverts and never counts against the sequencer |
 | Starving a challenge of gas so a decode "fails" | `challengeData` reverts when the decode ran out of gas instead of ruling fraud |
@@ -52,7 +54,7 @@ If a wrong batch finalizes because no watcher acted, the most that can leave bef
 burst + refill rate x time to freeze = escrow x (2% + 20%/hour x t)
 ```
 
-- **With the measured reaction time:** for t = 7 s (the challenge reaction in row 17), that is about **2.04% of the escrow**. With today's 9.5 QOR escrow, that is about 0.19 QOR.
+- **With the measured reaction time:** for t = 7 s (the challenge reaction in row 17), that is about **2.04% of the escrow**. With the escrow at about 10 QOR, that is about 0.2 QOR.
 - **Without any watcher:** the budget only slows the drain, to 20% of the escrow per hour.
 
 This is arithmetic on the deployed parameters. Only the 7 s is a measurement.

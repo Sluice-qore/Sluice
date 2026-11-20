@@ -1,5 +1,7 @@
 import { createServer } from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isAddress } from "viem";
+import type { Address } from "@exitgov/core";
 
 export type Handler = (req: IncomingMessage, url: URL, body: unknown) => Promise<unknown> | unknown;
 
@@ -10,6 +12,11 @@ export class HttpError extends Error {
   ) {
     super(message);
   }
+}
+
+export function addressParam(v: unknown): Address {
+  if (typeof v !== "string" || !isAddress(v)) throw new HttpError(400, "bad address");
+  return v.toLowerCase() as Address;
 }
 
 const json = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x === "bigint" ? x.toString() : x));

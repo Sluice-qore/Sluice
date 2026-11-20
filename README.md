@@ -26,14 +26,15 @@ What has run, with hashes in [EVIDENCE.md](EVIDENCE.md):
   - The proof made the contract re-check the user's ML-DSA-87 signature with the `pqcVerify` precompile and re-run the transfer.
   - The 5 QOR bond was slashed: half to the watchtower, half into the escrow.
 - A **freeze**: one signed alarm stopped payouts. A payout attempt reverted. Both watchers' signatures lifted it.
+- **The web page, end to end**: a deposit through an EVM wallet, then a transfer and an exit signed in QoreX's message format, then claims and payouts through the budget.
 
 ## The six requirements
 
 | Requirement | How | Check |
 |---|---|---|
 | ML-DSA-signed batches | Every batch must carry the sequencer's ML-DSA-87 signature over a text naming the chain, the contract and every header field. The contract checks it with `pqcVerify` against the key it snapshotted from the chain's registry, and refuses the batch otherwise. An answer from an inactive precompile is never taken as a verdict | EVIDENCE rows 14 to 16; `test_submit_*` |
-| Withdrawal | Exit transactions move a balance into an exit total. Once the batch is final, anyone queues the claim with a state proof, and `processQueue` pays it from the budget | `exitgov claim`, `exitgov process`; `test_exit_*`, `test_queue_*` |
-| Verified settlement receipt | Batch header, sequencer signature, finality and the account's state proof, all checkable without trusting our servers. The watchtower serves proofs independently of the sequencer | `exitgov claim` uses the watchtower's proof |
+| Withdrawal | Exit transactions move a balance into an exit total. Once the batch is final, anyone queues the claim with a state proof, and `processQueue` pays it from the budget. On the web page, a watchtower relays the claim and pays the queue; the contract pays the account, never the caller | EVIDENCE rows 24 to 26; `test_exit_*`, `test_queue_*` |
+| Verified settlement receipt | Batch header, sequencer signature, finality and the account's state proof, all checkable without trusting our servers. The web page checks a receipt in the browser, ML-DSA-87 signature included; `exitgov verify` does the same from a file | EVIDENCE row 23 |
 | Watchtower | Opens each sealed batch with its own ML-KEM key, replays it, and sends the matching fraud proof. If it cannot read a batch, it raises a signed alarm that forces the sequencer to reveal the data or lose its bond | EVIDENCE rows 14 to 17 |
 | ML-KEM data protection | Batch data is sealed with QoreSeal (ML-KEM-1024) to the watchers' and auditor's registry keys. Only hashes and the sealed bytes go on chain | EVIDENCE rows 6 to 8, 14 |
 | Threat model | [THREAT_MODEL.md](THREAT_MODEL.md) | |
@@ -48,9 +49,27 @@ pnpm install
 pnpm test                                     # 48 contract tests + 8 library tests
 LIVE=1 pnpm --filter @exitgov/core test       # a 9th test checks a signature against the live pqcVerify
 cd packages/services && npx tsx src/cli.ts info    # reads the deployed contract; needs .keys/ for the key check
+npx tsx src/cli.ts verify ../../evidence/2026-11-20-alice-batch1-receipt.json   # a settlement receipt, checked against the chain
 ```
 
+The same receipt file can be dropped on the web page, which checks it in the browser.
+
 The contract and the TypeScript library implement the same [specification](SPEC.md). `vectors/core-v1.json` is written by the library and rebuilt byte for byte by `contracts/test/Vectors.t.sol`.
+
+## The web page
+
+```bash
+pnpm --filter @exitgov/web dev                # http://localhost:5173
+```
+
+It reads the contract straight from the public EVM RPC, so the board and the event history need nothing of ours:
+
+- **Right now:** escrow, bond, what can leave at this moment, whether payouts are frozen, and whether each watchtower agrees with the chain's state root.
+- **What happened:** every event the contract has emitted, the drill among them.
+- **Check a settlement receipt:** rebuilds the signed batch text, checks the sequencer's ML-DSA-87 signature in the browser, asks the chain for the bound key and finality, and checks the account's state proof. "Change one digit" shows the check failing.
+- **Use it with QoreX:** connect QoreX, deposit through an EVM wallet that holds the same account (the account needs an open EVM window), sign transfers and exits in QoreX, and claim final exits.
+
+Proofs come from a watchtower and transactions go to the sequencer, at `localhost:8787` to `8789` by default. Point a hosted copy elsewhere with `?sequencer=<url>&watchtowers=<url>,<url>`.
 
 ## How it works
 
@@ -63,10 +82,12 @@ users ──sign (ML-DSA-87)──► sequencer ──signed batch + ML-KEM-seal
 ```
 
 1. A user deposits QOR into `ExitGovernor`. The deposit binds their registered ML-DSA-87 key, and only a key with a proven possession is accepted.
-2. Users sign transfers and exits, in QoreX (`signArbitrary`) or with the CLI, and send them to the sequencer.
+2. Users sign transfers and exits, in QoreX (`signArbitrary`, from the web page) or with the CLI, and send them to the sequencer.
 3. The sequencer applies them to a sparse Merkle state tree, seals the batch, signs the header and submits it.
 4. For one hour anyone can prove a transition wrong. The `Adjudicator` re-runs it, including the user's ML-DSA-87 signature through `pqcVerify`. A wrong batch is dropped, and the sequencer's bond is slashed.
-5. Once a batch is final, exits are claimed and paid in queue order from the budget, unless a watcher has frozen payouts.
+5. Once a batch is final, exits are claimed and paid in queue order from the budget, unless a watcher has frozen payouts. Anyone may claim for an account or pay the queue; the watchtowers relay claims for the web page and pay the queue as the budget refills.
+
+The services send their EVM transactions one at a time, through EVM windows narrowed to the `ExitGovernor` address and reopened when nearly spent.
 
 ## Run it
 
@@ -80,6 +101,8 @@ npx tsx src/cli.ts setup watcher-1 --kem                # watchers and the audit
 npx tsx src/cli.ts window sequencer 20 && npx tsx src/cli.ts deploy
 npx tsx src/cli.ts sequencer &                          # :8787
 npx tsx src/cli.ts watchtower watcher-1 &               # :8788
+npx tsx src/cli.ts watchtower watcher-2 8789 &          # :8789
+pnpm --filter @exitgov/web dev &                        # :5173
 npx tsx src/cli.ts window alice 8 && npx tsx src/cli.ts deposit alice 5
 npx tsx src/cli.ts transfer alice bob 1 && npx tsx src/cli.ts exit alice 2
 npx tsx src/cli.ts drill alice bob 0.5                  # the staged attack
@@ -96,6 +119,9 @@ npx tsx src/cli.ts drill alice bob 0.5                  # the staged attack
 - **Confidentiality is limited.** A demanded reveal makes that batch public. Sealing uses ML-KEM-1024 alone, because the registry publishes no X25519 key.
 - **Watchers can stall payouts.** A compromised watcher can freeze them for 6 hours at a time, but cannot move funds.
 - **Batches hold at most 16 transactions.** The public RPC caps simulation at 5,000,000 gas, and each user transaction carries a 4,627-byte signature (`contracts/test/Gas.t.sol`).
+- **The services use one public RPC.** On 20 Nov it refused every request from all three of them for 6 minutes and again for 3, while blocks kept coming. A watcher meant to be relied on should read from its own node.
+- **The claim relay has a floor.** Watchtowers relay claims of 0.1 QOR or more, since each costs them gas. Smaller exits are claimed with any EVM wallet; `claimExit` is open to anyone.
+- **Deposits need an EVM wallet.** QoreX signs the rollup's messages, but a deposit is an EVM transaction from the account itself, inside an EVM window.
 - **Not audited.**
 
 ## Credits

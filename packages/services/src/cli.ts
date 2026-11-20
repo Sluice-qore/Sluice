@@ -2,15 +2,12 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { bytesToHex, hexToString, keccak256 } from "viem";
-import { deployAdjudicator, deployGovernor, read, write } from "./chain.js";
+import { deployAdjudicator, deployGovernor, publicClient, read, write } from "./chain.js";
 import { diana, loadDeployment, ROOT } from "./config.js";
 import type { Deployment } from "./config.js";
-import { alarmText, exitText, resumeText, signText, transferText } from "@exitgov/core";
+import { alarmText, buildReceipt, exitText, readReceipt, receiptJson, resumeText, signText, transferText, verifyReceipt } from "@exitgov/core";
 import type { AccountProof } from "@exitgov/core";
 import { lyingBatch } from "./drill.js";
-import { buildReceipt, verifyReceipt } from "./receipt.js";
-import type { Receipt } from "./receipt.js";
-import { parse, stringify } from "./rollup.js";
 import { createKey, keyNames, loadActor } from "./keys.js";
 import { runSequencer } from "./sequencer.js";
 import { runWatchtower } from "./watchtower.js";
@@ -237,14 +234,14 @@ async function main(argv: string[]) {
       const a = await loadActor(need(args[0], "name"));
       const b = BigInt(need(args[1], "batch"));
       const { proof } = (await api(WATCHTOWER, `/proof/${a.evm}?batch=${b}`)) as { proof: AccountProof };
-      const r = await buildReceipt(d, b, proof);
-      writeFileSync(need(args[2], "file"), stringify(r) + "\n");
+      const r = await buildReceipt(publicClient, { rollup: d.rollup, chainId: diana.chainId, deployBlock: BigInt(d.deployBlock), batch: b, proof });
+      writeFileSync(need(args[2], "file"), receiptJson(r) + "\n");
       console.log(`receipt for ${a.evm} at batch ${b} written to ${args[2]}`);
       return;
     }
     case "verify": {
-      const r = parse(readFileSync(need(args[0], "file"), "utf8")) as Receipt;
-      const checks = await verifyReceipt(r);
+      const r = readReceipt(readFileSync(need(args[0], "file"), "utf8"));
+      const checks = await verifyReceipt(publicClient, r);
       for (const c of checks) console.log(`${c.ok ? "PASS" : "FAIL"}  ${c.name}  (${c.detail})`);
       if (checks.some((c) => !c.ok)) process.exitCode = 1;
       return;
