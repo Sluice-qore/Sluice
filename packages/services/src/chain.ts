@@ -1,5 +1,5 @@
 import { createPublicClient, createWalletClient, defineChain, http } from "viem";
-import type { Abi, ContractFunctionArgs, ContractFunctionName, Hash, TransactionReceipt } from "viem";
+import type { Abi, ContractConstructorArgs, ContractFunctionArgs, ContractFunctionName, Hash, TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { adjudicatorAbi, exitGovernorAbi, getLogsChunked } from "@exitgov/core";
 import type { Address } from "@exitgov/core";
@@ -71,14 +71,18 @@ export async function deployAdjudicator(actor: Actor) {
   return deployed(await walletFor(actor).deployContract({ abi: adjudicatorAbi, bytecode: adjudicatorBytecode, gasPrice }));
 }
 
-export async function deployGovernor(actor: Actor, config: unknown, bond: bigint) {
+export type GovernorConfig = ContractConstructorArgs<typeof exitGovernorAbi>[0];
+
+/** Deploying the governor takes about 5.8M gas, over the RPC's 5M estimate cap, so the limit is set here. */
+export async function deployGovernor(actor: Actor, config: GovernorConfig, bond: bigint) {
   const gasPrice = await publicClient.getGasPrice();
   return deployed(
     await walletFor(actor).deployContract({
       abi: exitGovernorAbi,
       bytecode: exitGovernorBytecode,
-      args: [config as never],
+      args: [config],
       value: bond,
+      gas: 6_500_000n,
       gasPrice,
     }),
   );

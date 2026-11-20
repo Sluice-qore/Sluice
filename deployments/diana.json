@@ -9,5 +9,6 @@
     "0x76deb08b04af4d6aee9d9e3a550a28e0d0e505c6",
     "0xf8f1832942e1386297d0de543cd6aac0feafcd0b"
   ],
-  "auditor": "0x0d56125b490a42ecb048882d6f67a06f400577cf"
+  "auditor": "0x0d56125b490a42ecb048882d6f67a06f400577cf",
+  "version": 1
 }

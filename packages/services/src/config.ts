@@ -1,11 +1,17 @@
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Address } from "@exitgov/core";
 
 export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 export const KEYS_DIR = resolve(ROOT, ".keys");
-export const STATE_DIR = resolve(ROOT, ".state");
+
+/**
+ * Which deployment the commands act on: a file in deployments/. "diana" is version 1;
+ * "diana-v2" is the main version 2 deployment and "diana-drill" its short-fused twin.
+ */
+export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v2";
+export const STATE_DIR = resolve(ROOT, ".state", DEPLOYMENT);
 
 export interface Network {
   chainId: string;
@@ -28,6 +34,7 @@ export const diana: Network = {
 /** Written by `exitgov deploy`; read by every other command. */
 export interface Deployment {
   network: string;
+  version: number;
   rollup: Address;
   adjudicator: Address;
   deployTx: string;
@@ -37,6 +44,10 @@ export interface Deployment {
   auditor: Address;
 }
 
+export const deploymentFile = (name = DEPLOYMENT) => resolve(ROOT, "deployments", `${name}.json`);
+
 export function loadDeployment(): Deployment {
-  return JSON.parse(readFileSync(resolve(ROOT, "deployments/diana.json"), "utf8"));
+  const file = deploymentFile();
+  if (!existsSync(file)) throw new Error(`no deployment named ${DEPLOYMENT}: run "exitgov deploy" first`);
+  return JSON.parse(readFileSync(file, "utf8"));
 }

@@ -1,0 +1,14 @@
+{
+  "network": "qorechain-diana",
+  "version": 2,
+  "rollup": "0x2a668c9d703654327ab9b20e99c16188c989d06b",
+  "adjudicator": "0x33decd319c48ee8546c730439e0c4bb5687179f8",
+  "deployTx": "0x679f20b5a486d8fde7b3aae9a89fd8fc89f78c909ff49c1fc7cf6b7cef1beb9d",
+  "deployBlock": 10434810,
+  "sequencer": "0xd87d1a59b0df063bace5ed5b532e2b7611bb0707",
+  "watchers": [
+    "0x76deb08b04af4d6aee9d9e3a550a28e0d0e505c6",
+    "0xf8f1832942e1386297d0de543cd6aac0feafcd0b"
+  ],
+  "auditor": "0x0d56125b490a42ecb048882d6f67a06f400577cf"
+}

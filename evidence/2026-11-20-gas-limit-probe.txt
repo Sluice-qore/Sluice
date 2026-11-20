@@ -1,0 +1,20 @@
+Probe: does QoreChain diana admit an EVM transaction whose gas limit is above the public RPC's
+5,000,000-gas cap on eth_call and eth_estimateGas? Run 20 Nov 2026 before deploying version 2,
+whose governor takes about 5.8M gas to deploy.
+
+Transaction: 0xd7633a69ac614c52a657f6d0a8c9e141ec0b7d84f811d3b0f4c9641aa77b9ba2
+  from     the sequencer, 0xd87d1a59b0df063bace5ed5b532e2b7611bb0707
+  to       the version 1 ExitGovernor, 0x88be752256e55141d13d07b046f26b15b7febdf6
+  call     processQueue(0), which only refills the budget bucket
+  gas limit 6,000,000, sent without eth_estimateGas
+  block    10,434,757, status success
+  gasUsed  3,000,000
+
+Findings:
+1. The chain admits a transaction with a gas limit above 5,000,000. The cap is the RPC's, on
+   simulation only.
+2. The receipt's gasUsed is exactly half the limit, though the call needs a few tens of
+   thousands of gas. The chain charges at least 50% of a transaction's gas limit, so a generous
+   limit is paid for. Set limits close to the real cost.
+
+Check it: cast receipt 0xd7633a69ac614c52a657f6d0a8c9e141ec0b7d84f811d3b0f4c9641aa77b9ba2 --rpc-url https://evm-testnet.qore.host

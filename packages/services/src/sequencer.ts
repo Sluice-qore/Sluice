@@ -8,22 +8,20 @@ import {
   draftBatch,
   finishHeader,
   InvalidTx,
-  KIND_DEPOSIT,
   KIND_EXIT,
   KIND_TRANSFER,
   RollupState,
   signText,
-  ZERO_ADDRESS,
 } from "@exitgov/core";
-import type { DepositTx, UserTx } from "@exitgov/core";
+import type { UserTx } from "@exitgov/core";
 import { errorText, read, write } from "./chain.js";
 import { diana, loadDeployment } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import { txQueue } from "./native.js";
-import { BoundKeys, depositAt, rebuildFromSaved, registryKemKey, savedBatchFile, sealBatch, stringify } from "./rollup.js";
+import { BoundKeys, inboxRange, rebuildFromSaved, registryKemKey, savedBatchFile, sealBatch, stringify } from "./rollup.js";
+import { Sessions } from "./signin.js";
 
-const MAX_TXS = 16;
 const QOR = 1_000_000n;
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} sequencer ${msg}`);
@@ -31,13 +29,15 @@ const log = (msg: string) => console.log(`${new Date().toISOString()} sequencer 
 export async function runSequencer(port: number, intervalMs: number) {
   const d = loadDeployment();
   const me = await loadActor("sequencer");
-  const keys = new BoundKeys(d.rollup);
+  const keys = await BoundKeys.for(d.rollup);
+  const sessions = new Sessions(d.rollup);
   const send = txQueue(me, 20n * QOR, [d.rollup], log);
+  const maxTxs = Number(await read(d.rollup, "maxTxsPerBatch"));
   mkdirSync(dirname(savedBatchFile(0n)), { recursive: true });
   const kemKeys = await Promise.all([...d.watchers, d.auditor].map(registryKemKey));
   let { state, snapshots } = await rebuildFromSaved(d, keys);
   let pool: UserTx[] = [];
-  log(`at batch ${snapshots.size}, root ${state.root()}`);
+  log(`${d.rollup} at batch ${snapshots.size}, state ${state.digest()}`);
 
   const pending = () => {
     const s = state.clone();
@@ -68,19 +68,22 @@ export async function runSequencer(port: number, intervalMs: number) {
         log(`bound the key of ${account}: ${r.transactionHash}`);
         return { bound: true, tx: r.transactionHash };
       } catch (e) {
-        throw new HttpError(400, `the contract refused to bind ${account}: register an ML-DSA-87 key with a proof of possession first (${(e as Error).message.split("\n")[0]})`);
+        throw new HttpError(400, `the contract refused to bind ${account}: register an ML-DSA-87 key with a proof of possession first (${errorText(e)})`);
       }
     },
-    "GET /account": (_req, url) => {
+    "POST /session": (_req, _url, body) => sessions.open(body),
+    "GET /account": (req, url) => {
       const a = addressParam(url.pathname.split("/")[2]);
+      sessions.require(req, a);
       return { committed: state.get(a), pending: pending().get(a), batch: snapshots.size - 1 };
     },
-    "GET /proof": (_req, url) => {
+    "GET /proof": (req, url) => {
       const a = addressParam(url.pathname.split("/")[2]);
+      sessions.require(req, a);
       const b = BigInt(url.searchParams.get("batch") ?? snapshots.size - 1);
       const s = snapshots.get(b);
       if (!s) throw new HttpError(404, `no state for batch ${b}`);
-      return { batch: b, root: s.root(), proof: s.proof(a) };
+      return { batch: b, state: s.opening(), proof: s.proof(a) };
     },
   });
   log(`listening on :${port}`);
@@ -90,6 +93,7 @@ export async function runSequencer(port: number, intervalMs: number) {
     if (busy) return;
     busy = true;
     try {
+      if ((await read(d.rollup, "hatchOpen")) as boolean) return;
       const chainCount = (await read(d.rollup, "batchCount")) as bigint;
       if (chainCount < BigInt(snapshots.size)) {
         // A challenge rejected our batches: roll back and requeue their transactions.
@@ -98,16 +102,17 @@ export async function runSequencer(port: number, intervalMs: number) {
         for (let i = chainCount; snapshots.has(i); i++) snapshots.delete(i);
         pool = [];
       }
-      const depositsStart = (await read(d.rollup, "headDepositsEnd")) as bigint;
-      const depositCount = (await read(d.rollup, "depositCount")) as bigint;
-      const end = depositCount - depositsStart > BigInt(MAX_TXS) ? depositsStart + BigInt(MAX_TXS) : depositCount;
-      const deposits: DepositTx[] = [];
-      for (let i = depositsStart; i < end; i++) deposits.push({ kind: KIND_DEPOSIT, depositIndex: i, ...(await depositAt(d.rollup, i)) });
-      if (deposits.length === 0 && pool.length === 0) return;
+      // The inbox goes first, as much as fits. Leaving an entry waiting past inclusionDelay
+      // would make the contract refuse the batch.
+      const inboxStart = (await read(d.rollup, "headInboxEnd")) as bigint;
+      const inboxLength = (await read(d.rollup, "inboxLength")) as bigint;
+      const take = inboxLength - inboxStart > BigInt(maxTxs) ? BigInt(maxTxs) : inboxLength - inboxStart;
+      const inbox = await inboxRange(d.rollup, inboxStart, inboxStart + take);
+      if (inbox.length === 0 && pool.length === 0) return;
 
       const salt = bytesToHex(randomBytes(32));
       const next = state.clone();
-      const draft = draftBatch(next, keys.rules(), { index: chainCount, depositsStart, deposits, txs: pool, salt, maxTxs: MAX_TXS });
+      const draft = draftBatch(next, keys.rules(), { index: chainCount, inboxStart, inbox, txs: pool, salt, maxTxs });
       for (const r of draft.rejected) log(`dropped tx from ${r.tx.from}: ${r.reason}`);
       const sealed = sealBatch(d.rollup, chainCount, kemKeys, salt, draft.plaintext);
       const header = finishHeader(draft, sealed);
@@ -119,7 +124,7 @@ export async function runSequencer(port: number, intervalMs: number) {
       snapshots.set(chainCount, state.clone());
       const included = new Set(draft.steps.map((s) => s.tx));
       pool = pool.filter((tx) => !included.has(tx) && !draft.rejected.some((r) => r.tx === tx));
-      log(`batch ${chainCount}: ${draft.steps.length} transitions, block ${receipt.blockNumber}, tx ${receipt.transactionHash}`);
+      log(`batch ${chainCount}: ${draft.steps.length} transitions (${inbox.length} from the inbox), supply ${header.supply}, exited ${header.exited}, block ${receipt.blockNumber}, tx ${receipt.transactionHash}`);
     } catch (e) {
       log(`tick failed: ${errorText(e)}`);
     } finally {
@@ -143,9 +148,9 @@ function parseTx(body: unknown): UserTx {
   return {
     kind,
     from: addressParam(b.from),
-    to: kind === KIND_TRANSFER ? addressParam(b.to) : ZERO_ADDRESS,
+    to: addressParam(b.to),
     amount: integer(b.amount, "amount"),
     nonce: integer(b.nonce, "nonce"),
     signature: b.signature as Hex,
-  } as UserTx;
+  };
 }
