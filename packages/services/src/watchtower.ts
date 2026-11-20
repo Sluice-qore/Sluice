@@ -13,7 +13,7 @@ import {
 } from "@exitgov/core";
 import type { Address, BatchHeader, Opening, Verdict } from "@exitgov/core";
 import { errorText, getLogs, publicClient, read, write } from "./chain.js";
-import { diana, loadDeployment } from "./config.js";
+import { diana, loadDeployment, windowTargets } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import type { Actor } from "./keys.js";
@@ -43,7 +43,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const keys = await BoundKeys.for(d.rollup);
   const sessions = new Sessions(d.rollup);
   const log = (msg: string) => console.log(`${new Date().toISOString()} ${name} ${msg}`);
-  const send = txQueue(me, WINDOW_UQOR, [d.rollup], log);
+  const send = txQueue(me, WINDOW_UQOR, windowTargets(), log);
   const myIndex = Math.max(0, d.watchers.map((w) => w.toLowerCase()).indexOf(me.evm));
   const stagger = (ms: number) => new Promise((r) => setTimeout(r, ms * myIndex));
 

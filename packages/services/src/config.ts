@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Address } from "@exitgov/core";
@@ -45,6 +45,21 @@ export interface Deployment {
 }
 
 export const deploymentFile = (name = DEPLOYMENT) => resolve(ROOT, "deployments", `${name}.json`);
+
+/**
+ * The rollups of every version 2 deployment. An account has one EVM window, and opening one
+ * replaces the last, so services sharing an account across deployments open it for all of them
+ * instead of replacing each other's.
+ */
+export function windowTargets(): Address[] {
+  const dir = resolve(ROOT, "deployments");
+  return readdirSync(dir)
+    .filter((f) => f.endsWith(".json"))
+    .map((f) => JSON.parse(readFileSync(resolve(dir, f), "utf8")) as Deployment)
+    .filter((d) => d.version >= 2)
+    .map((d) => d.rollup)
+    .sort();
+}
 
 export function loadDeployment(): Deployment {
   const file = deploymentFile();

@@ -15,7 +15,7 @@ import {
 } from "@exitgov/core";
 import type { UserTx } from "@exitgov/core";
 import { errorText, read, write } from "./chain.js";
-import { diana, loadDeployment } from "./config.js";
+import { diana, loadDeployment, windowTargets } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import { txQueue } from "./native.js";
@@ -31,7 +31,7 @@ export async function runSequencer(port: number, intervalMs: number) {
   const me = await loadActor("sequencer");
   const keys = await BoundKeys.for(d.rollup);
   const sessions = new Sessions(d.rollup);
-  const send = txQueue(me, 20n * QOR, [d.rollup], log);
+  const send = txQueue(me, 20n * QOR, windowTargets(), log);
   const maxTxs = Number(await read(d.rollup, "maxTxsPerBatch"));
   mkdirSync(dirname(savedBatchFile(0n)), { recursive: true });
   const kemKeys = await Promise.all([...d.watchers, d.auditor].map(registryKemKey));

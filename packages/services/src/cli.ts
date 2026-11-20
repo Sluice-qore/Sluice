@@ -234,9 +234,11 @@ async function main(argv: string[]) {
       const from = await loadActor(need(args[0], "name"));
       const to = await address(need(args[1], "to"));
       const amount = toWei(need(args[2], "QOR"));
-      const token = await signIn(SEQUENCER, d, from);
-      const account = await api(SEQUENCER, `/account/${from.evm}`, undefined, token);
-      const nonce = BigInt(account.pending.nonce);
+      // A forced exit is for when the sequencer is the problem, so its nonce comes from a watchtower's verified copy.
+      const base = cmd === "force" ? WATCHTOWER : SEQUENCER;
+      const token = await signIn(base, d, from);
+      const account = await api(base, `/account/${from.evm}`, undefined, token);
+      const nonce = BigInt(cmd === "force" ? account.account.nonce : account.pending.nonce);
       const text = (cmd === "transfer" ? transferText : exitText)(d.rollup, from.evm, to, amount, nonce);
       const signature = signText(from.pq, diana.chainId, text);
       const body = { account: from.evm, from: from.evm, to, amount: amount.toString(), nonce: nonce.toString(), signature };
