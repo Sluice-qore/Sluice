@@ -1,6 +1,7 @@
 import { createPublicClient, createWalletClient, defineChain, http } from "viem";
 import type { Abi, ContractConstructorArgs, ContractFunctionArgs, ContractFunctionName, Hash, TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
+import { classifyEvmWindowRejection } from "@qorechain/sdk";
 import { adjudicatorAbi, exitGovernorAbi, getLogsChunked } from "@exitgov/core";
 import type { Address } from "@exitgov/core";
 import { adjudicatorBytecode, exitGovernorBytecode } from "./artifact.js";
@@ -40,7 +41,13 @@ export async function write<F extends Writable>(
     value,
   });
   const gasPrice = await publicClient.getGasPrice();
-  const hash = await walletFor(actor).writeContract({ ...request, gasPrice } as never);
+  const hash = await walletFor(actor)
+    .writeContract({ ...request, gasPrice } as never)
+    .catch((e: unknown) => {
+      // The chain refuses an EVM transaction with no window that admits it; viem calls that "invalid parameters".
+      const kind = classifyEvmWindowRejection(e);
+      throw kind ? new Error(`${actor.name}'s EVM window refused the transaction (${kind}): open one with "exitgov window ${actor.name} <QOR>"`) : e;
+    });
   return confirm(hash);
 }
 
