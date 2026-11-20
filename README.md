@@ -19,7 +19,7 @@ There is no admin key. Built for [Build Before Q-Day](https://build.qorechain.io
 | Version 2, drill: the same contract with every clock in minutes | `0x2a668c9d703654327ab9b20e99c16188c989d06b` | `0x33decd319c48ee8546c730439e0c4bb5687179f8` |
 | Version 1 (tag `v1`) | `0x88be752256e55141d13d07b046f26b15b7febdf6` | `0x799af5a2cf32797e5a4da69f65919f95cc11ebba` |
 
-What has run on version 2, with hashes in [EVIDENCE.md](EVIDENCE.md) (rows 32 to 50):
+What has run on version 2, with hashes in [EVIDENCE.md](EVIDENCE.md) (rows 32 to 50 on the drill deployment, 51 to 53 on main):
 
 - Deposits, transfers, an exit to another address and a **forced exit** past the sequencer, each signed by the user's registered ML-DSA-87 key. Watchers vouched for each batch; payouts were claimed within 30 s of finality and paid through the budget.
 - **Three drills with the real sequencer key**, each a batch that lies:
