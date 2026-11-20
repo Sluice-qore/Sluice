@@ -1,0 +1,21 @@
+# Keys and secrets never leave this machine
+.keys/
+*.key
+.env
+.env.*
+!.env.example
+
+# Node
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Foundry
+contracts/out/
+contracts/cache/
+contracts/broadcast/*/31337/
+contracts/broadcast/**/dry-run/
+
+# Local runtime state of the services
+.state/
+*.log

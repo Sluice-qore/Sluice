@@ -1,0 +1,18 @@
+{
+  "name": "exit-governor",
+  "private": true,
+  "description": "A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react.",
+  "license": "MIT",
+  "type": "module",
+  "packageManager": "pnpm@9.4.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:contracts": "cd contracts && forge build",
+    "test:contracts": "cd contracts && forge test",
+    "test:ts": "pnpm -r test",
+    "test": "pnpm test:ts && pnpm test:contracts",
+    "vectors": "pnpm --filter @exitgov/core vectors"
+  }
+}
