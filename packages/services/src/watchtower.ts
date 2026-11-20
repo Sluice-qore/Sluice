@@ -214,7 +214,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       }
       return;
     }
-    if (ev.eventName === "HatchOpened") log(`the escape hatch is open at batch ${a.batches}: every balance can now leave`);
+    if (ev.eventName === "HatchOpened") log(`the escape hatch is open after batch ${(a.batches as bigint) - 1n}: every balance can now leave`);
   };
 
   /** Claims final payouts, pays the queue, and runs the escape hatch. Everything here is open to anyone. */

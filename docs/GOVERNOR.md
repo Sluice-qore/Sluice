@@ -1,0 +1,172 @@
+# The governor library, and adding your own rule
+
+Exit Governor is built from two parts you can reuse:
+
+1. **The governor library** (`contracts/src/governor/`): post-quantum keys for accounts, and payouts that leave through a budget a watcher can freeze. Any contract on QoreChain that holds value for other people can inherit it. Nothing in it is specific to rollups.
+2. **The rollup's rules**, enforced twice: by the TypeScript state machine that the sequencer and the watchtowers run, and by the `Adjudicator` that re-runs one transition on chain when someone claims a batch is wrong. The second half of this guide shows how to add a rule of your own.
+
+## The library
+
+### `PQKeys`: an account's ML-DSA-87 key, bound once
+
+```solidity
+abstract contract PQKeys {
+    constructor(string memory chainId);
+    function bindKey(address account) external;                 // anyone may call it
+    function _bindIfNeeded(address account) internal;
+    function _requireSigned(address account, bytes calldata pubkey, bytes calldata signature, bytes memory text) internal view;
+    function _requireKey(address account, bytes calldata pubkey) internal view;
+}
+```
+
+- **Binding.** `_bindIfNeeded(account)` asks the `pqcKeyStatus` precompile (`0x…0a02`) for the account's key in QoreChain's x/pqc registry. It accepts only an ML-DSA-87 key registered with a proven possession, and stores its hash. The binding never changes, so rotating the key in the registry later does not change who can sign here.
+- **Checking.** `_requireSigned` checks that `pubkey` is the bound key, then calls `pqcVerify` (`0x…0a01`) over `"qorechain-msg-v1|<chain id>|" + text`. That is QoreChain message signing version 1: the bytes QoreX's `signArbitrary` signs. So a user signs your text in QoreX, sees it before approving, and your contract checks exactly those bytes.
+- **Delegating.** `_requireKey` checks only the key, for a contract that hands the signature check to another contract, as `ExitGovernor` hands its checks to the `Adjudicator` to stay under the contract size limit.
+- **Refusals.** An inactive precompile returns empty data, which reverts. It is never read as a verdict.
+
+### `Governor`: payouts through a budget
+
+```solidity
+abstract contract Governor is PQKeys {
+    constructor(string memory chainId, address[] memory watcherList, uint8 quorum,
+                uint64 freezeFor, uint16 burst, uint16 refillPerHour, uint256 floor);
+
+    // what your contract calls
+    function _addToEscrow(uint256 amount) internal;
+    function _queuePayout(address to, uint256 amount) internal returns (uint256 claimId);
+    function _onAlarm(uint64 subject, uint8 reason) internal virtual;   // optional hook
+
+    // what anyone calls
+    function processQueue(uint256 maxSteps) external returns (uint256 paidTotal);
+    function withdrawOwed() external;
+    function raiseAlarm(address watcher, uint64 subject, uint8 reason, uint64 seq, bytes calldata pubkey, bytes calldata signature) external;
+    function resume(address[] calldata signers, bytes[] calldata pubkeys, bytes[] calldata signatures) external;
+    function veto(uint256 claimId, address[] calldata signers, bytes[] calldata pubkeys, bytes[] calldata signatures) external;
+    function budgetNow() external view returns (uint256 available, uint256 capacity, uint256 refillPerHour);
+}
+```
+
+| Parameter | Meaning | Exit Governor's main deployment |
+|---|---|---|
+| `watcherList` | Who may freeze payouts. Each must have a registered ML-DSA-87 key; the constructor binds it | 2 watchers |
+| `quorum` | How many watchers it takes to lift a freeze or drop a claim | 2 |
+| `freezeFor` | How long one alarm freezes payouts, in seconds | 6 hours |
+| `burst` | The most that can leave at once, in basis points of the escrow | 200 (2%) |
+| `refillPerHour` | How fast that refills, in basis points of the escrow per hour | 2000 (20%) |
+| `floor` | The budget treats the escrow as at least this much, so the last claims of a draining escrow still finish | 10 QOR |
+
+What it guarantees:
+
+- **Order.** Claims are paid in the order they were queued, partially if the budget is short. A claim keeps its place until it is paid in full. Places never go by fee.
+- **Pace.** No more than the budget leaves, however many claims are queued. A drain that slips past every other check still leaves at 2% at once and 20% an hour, which is the time a watcher has to notice.
+- **Freeze.** One watcher's signed alarm stops all payouts for `freezeFor`. Lifting it early, or dropping a queued claim while frozen, takes `quorum` watchers' signatures. A compromised watcher can stall payouts but cannot move or redirect them.
+- **No blocking.** A recipient that refuses QOR is credited instead, to withdraw with `withdrawOwed`, and the queue moves on.
+- **No admin key.** Nothing can change the parameters, the watchers or a queued payout's destination.
+
+The texts the watchers sign for an alarm, a resume and a veto are in [SPEC.md section 14](../SPEC.md#14-watchers). `@exitgov/core` builds them (`alarmText`, `resumeText`, `vetoText`) and signs them (`signText`).
+
+### Example: a vault
+
+[`contracts/src/examples/GovernedVault.sol`](../contracts/src/examples/GovernedVault.sol) is the smallest useful Governor: a vault whose withdrawals need the owner's ML-DSA-87 signature and leave through the budget.
+
+```solidity
+contract GovernedVault is Governor {
+    function deposit() external payable {
+        _bindIfNeeded(msg.sender);            // the depositor's registered key, bound once
+        balanceOf[msg.sender] += msg.value;
+        _addToEscrow(msg.value);              // the budget is sized to the escrow
+    }
+
+    function withdraw(address account, address to, uint256 amount, uint64 nonce,
+                      bytes calldata pubkey, bytes calldata signature) external returns (uint256 claimId) {
+        if (nonce != nonceOf[account]) revert BadNonce(nonceOf[account]);
+        if (amount == 0 || amount > balanceOf[account] || to == address(0)) revert BadAmount();
+        _requireSigned(account, pubkey, signature, withdrawText(account, to, amount, nonce));
+        nonceOf[account] = nonce + 1;
+        balanceOf[account] -= amount;
+        claimId = _queuePayout(to, amount);   // leaves through the budget, in order, unless frozen
+    }
+}
+```
+
+A stolen secp256k1 key cannot withdraw from it: the withdrawal needs the owner's ML-DSA-87 signature, which anyone may then relay. A withdrawal that does get through, because the post-quantum key was stolen too, leaves at the budget's pace, and one watcher can freeze it.
+
+[`contracts/test/GovernedVault.t.sol`](../contracts/test/GovernedVault.t.sol) shows each guarantee: a withdrawal paid over four refills, a signature from the wrong key refused, a replay refused, a deposit without a registered key refused, a freeze that one watcher's signature cannot lift and two can, and a vetoed claim.
+
+```bash
+cd contracts && forge test --match-contract GovernedVaultTest
+```
+
+### Watching your contract
+
+What a watcher checks is up to you; the library only gives it the power to freeze. For the vault, a watcher might alarm when `address(this).balance < escrow()`, or when one account withdraws more in an hour than it ever deposited. To raise one from TypeScript:
+
+```ts
+import { alarmText, signText } from "@exitgov/core";
+
+const seq = await read(vault, "alarmSeq", [watcher]);              // the watcher's next sequence number
+const text = alarmText(vault, watcher, subject, 1 /* INVARIANT */, seq);
+const signature = signText(watcherKey, "qorechain-diana", text);    // ML-DSA-87
+await write(vault, "raiseAlarm", [watcher, subject, 1, seq, publicKey, signature]);
+```
+
+`_onAlarm` lets the contract react too. `ExitGovernor` uses it to demand a batch's data when a watcher reports it unreadable (SPEC section 11).
+
+## Adding your own rule to the rollup
+
+A rule lives in two places that must agree:
+
+- **`packages/core/src/state.ts`**, the state machine the sequencer runs to build batches and the watchtowers run to check them.
+- **`contracts/src/Adjudicator.sol`**, which re-runs one transition on chain when someone claims it is wrong.
+
+A rule only in the TypeScript is a convention: an honest sequencer follows it, but a dishonest one can break it and nothing on chain will say so. A rule only in the contract is a trap: an honest sequencer will include a transaction that breaks it, and lose its bond. The vectors (`vectors/core-v2.json`) are how you keep the two in step.
+
+### Worked example: a minimum transfer
+
+Say transfers must be at least 0.01 QOR, so nobody can fill batches with dust.
+
+**1. Write it down.** Add the rule to the validity list in [SPEC.md section 7](../SPEC.md#validity). The spec is what both implementations answer to.
+
+**2. The state machine.** In `invalidReason` (`packages/core/src/state.ts`):
+
+```ts
+if (tx.kind === KIND_TRANSFER) {
+  if (tx.amount < 10_000n * UQOR) return "a transfer below 0.01 QOR";   // new
+  if (tx.to.toLowerCase() === tx.from.toLowerCase()) return "a transfer to oneself";
+}
+```
+
+The sequencer now drops such a transfer instead of including it. A watchtower replaying a batch that contains one (`checkBatch` in `fraud.ts`) now finds the transaction invalid, and answers with a fraud proof against that transition.
+
+**3. The fraud proof.** In `_user` (`contracts/src/Adjudicator.sol`), next to the check it mirrors:
+
+```solidity
+if (isTransfer ? (txb.amount < 0.01 ether || txb.to == txb.from) : txb.amount < ctx.minExit) return o;
+```
+
+`o.fraud` is already `Fraud.INVALID_TX` at that point. The proof works like the existing ones: the challenger opens the transition against the batch's root and supplies the sender's account proof, and the `Adjudicator` rebuilds the signed text, re-checks the ML-DSA-87 signature through `pqcVerify`, and returns `INVALID_TX`. The contract then rejects the batch and slashes the bond.
+
+**4. Test both sides.**
+
+- A Foundry test in the style of `contracts/test/ExitGovernor.t.sol`: build a batch with a 0.005 QOR transfer using the `Harness` helpers, submit it, challenge the transition, and expect the batch rejected with reason 1.
+- A vitest case in `packages/core/test/core.test.ts`: the sequencer drops the transfer, and a batch that includes it anyway gets a `challengeTransition` verdict.
+- Rewrite the vectors (`npx tsx packages/core/scripts/write-vectors.ts`) and run `forge test --match-contract VectorsTest`. It checks that the contract accepts what the library builds and convicts what the library flags.
+
+**5. Deploy a new version.** The rules are code, and a deployed contract never changes; there is no admin key. A new rule is a new deployment that users move to.
+
+### A new kind of transaction
+
+A new kind (a memo, a time-locked transfer, a spending cap) touches more places, in this order:
+
+| Where | What to add |
+|---|---|
+| `SPEC.md` sections 5 to 8 | The kind's number, its signed text, its validity rules and its effect on the state |
+| `contracts/src/lib/Hashing.sol` | The kind's constant |
+| `contracts/src/lib/Texts.sol` | The text the user signs; it must name the contract and the kind |
+| `contracts/src/Types.sol` | New fields in `TxBody` and `PlainTransition`, if the kind needs them |
+| `contracts/src/Adjudicator.sol` | A branch in `checkTransition` that re-runs it, and its leaf hash in `checkData` |
+| `packages/core/src/` | The same, in `types.ts`, `texts.ts`, `hashing.ts`, `state.ts` (apply it) and `fraud.ts` |
+| `packages/services/src/sequencer.ts` | Accepting it in `POST /tx` |
+| `vectors/` and both test suites | As in step 4 above |
+
+If the kind can pay out, record the payout in the transition leaf (`payTo`, `payAmount`), as exits do. Then `claimPayout`, payout receipts and the wrong-payout fraud proof (reason 9) work for it unchanged.
