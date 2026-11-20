@@ -5,7 +5,12 @@ import { bytesToHex, hexToString, keccak256 } from "viem";
 import { deployAdjudicator, deployGovernor, read, write } from "./chain.js";
 import { diana, loadDeployment, ROOT } from "./config.js";
 import type { Deployment } from "./config.js";
+import { alarmText, exitText, resumeText, signText, transferText } from "@exitgov/core";
+import type { AccountProof } from "@exitgov/core";
+import { lyingBatch } from "./drill.js";
 import { createKey, keyNames, loadActor } from "./keys.js";
+import { runSequencer } from "./sequencer.js";
+import { runWatchtower } from "./watchtower.js";
 import { balanceUqor, bankSend, kemRegistered, openWindow, pqcStatus, registerKemKey, registerPqcKey, windowLive } from "./native.js";
 
 const QOR = 1_000_000n; // uqor
@@ -25,7 +30,20 @@ const usage = `exitgov <command>
   fund <from> <to> <QOR>        send QOR between accounts
   deploy                        deploy the contract from the sequencer, bonding 5 QOR
   deposit <name> <QOR>          deposit into the rollup
-  info                          the deployed rollup: bound keys, escrow, budget, batches, queue`;
+  info                          the deployed rollup: bound keys, escrow, budget, batches, queue
+
+  sequencer [port]              run the sequencer (default :8787)
+  watchtower <name> [port]      run a watchtower (default :8788)
+  transfer <from> <to> <QOR>    sign a transfer and send it to the sequencer
+  exit <name> <QOR>             sign an exit and send it to the sequencer
+  claim <name>                  queue the account's exit, proven against the latest final batch
+  process [steps]               pay queued exits from the budget
+  bond <QOR>                    top up the sequencer's bond
+  alarm <watcher> <batch> <reason 1|2|3>   freeze payouts with a signed alarm
+  resume                        lift the freeze with both watchers' signatures
+  drill <from> <to> <QOR>       staged attack: the real sequencer key signs a batch that mints 3 QOR
+
+  SEQUENCER and WATCHTOWER set the service URLs (default http://localhost:8787 and :8788).`;
 
 async function main(argv: string[]) {
   const [cmd, ...args] = argv;
@@ -142,6 +160,73 @@ async function main(argv: string[]) {
       console.log(`batches ${batches}, deposits ${deposits}, claims ${claims} (next to pay: ${head})`);
       return;
     }
+    case "sequencer":
+      return runSequencer(Number(args[0] ?? 8787), 10_000);
+    case "watchtower":
+      return runWatchtower(need(args[0], "name"), Number(args[1] ?? 8788), 3_000);
+    case "transfer":
+    case "exit": {
+      const d = loadDeployment();
+      const from = await loadActor(need(args[0], "name"));
+      const to = cmd === "transfer" ? (await loadActor(need(args[1], "to"))).evm : undefined;
+      const amount = toWei(need(args[cmd === "transfer" ? 2 : 1], "QOR"));
+      const account = await api(SEQUENCER, `/account/${from.evm}`);
+      const nonce = BigInt(account.pending.nonce);
+      const text = to ? transferText(d.rollup, from.evm, to, amount, nonce) : exitText(d.rollup, from.evm, amount, nonce);
+      const signature = signText(from.pq, diana.chainId, text);
+      const res = await api(SEQUENCER, "/tx", { kind: cmd, from: from.evm, to, amount: amount.toString(), nonce: nonce.toString(), signature });
+      console.log(`signed and queued (position ${res.position}):\n${text}`);
+      return;
+    }
+    case "claim": {
+      const d = loadDeployment();
+      const a = await loadActor(need(args[0], "name"));
+      let b = ((await read(d.rollup, "batchCount")) as bigint) - 1n;
+      while (b >= 0n && !(await read(d.rollup, "isFinal", [b]))) b--;
+      if (b < 0n) throw new Error("no final batch yet");
+      const { proof } = (await api(WATCHTOWER, `/proof/${a.evm}?batch=${b}`)) as { proof: AccountProof };
+      const r = await write(a, d.rollup, "claimExit", [a.evm, b, BigInt(proof.balance), BigInt(proof.nonce), BigInt(proof.exitTotal), proof.siblings]);
+      console.log(`claimed against batch ${b} (exit total ${fmtWei(BigInt(proof.exitTotal))}, proof from the watchtower): ${r.transactionHash}`);
+      return;
+    }
+    case "process": {
+      const r = await write(await loadActor("sequencer"), loadDeployment().rollup, "processQueue", [BigInt(args[0] ?? 10)]);
+      console.log(`processed: ${r.transactionHash}`);
+      return;
+    }
+    case "bond": {
+      const r = await write(await loadActor("sequencer"), loadDeployment().rollup, "postBond", [], toWei(need(args[0], "QOR")));
+      console.log(`bond posted: ${r.transactionHash}`);
+      return;
+    }
+    case "alarm": {
+      const d = loadDeployment();
+      const w = await loadActor(need(args[0], "watcher"));
+      const b = BigInt(need(args[1], "batch"));
+      const reason = Number(need(args[2], "reason"));
+      const seq = (await read(d.rollup, "alarmSeq", [w.evm])) as bigint;
+      const sig = signText(w.pq, diana.chainId, alarmText(d.rollup, w.evm, b, reason, seq));
+      const r = await write(w, d.rollup, "raiseAlarm", [w.evm, b, reason, seq, bytesToHex(w.pq.publicKey), sig]);
+      console.log(`alarm raised: ${r.transactionHash}`);
+      return;
+    }
+    case "resume": {
+      const d = loadDeployment();
+      const ws = (await Promise.all(["watcher-1", "watcher-2"].map(loadActor))).sort((x, y) => (x.evm < y.evm ? -1 : 1));
+      const count = (await read(d.rollup, "freezeCount")) as bigint;
+      const sigs = ws.map((w) => signText(w.pq, diana.chainId, resumeText(d.rollup, w.evm, count)));
+      const r = await write(ws[0]!, d.rollup, "resume", [ws.map((w) => w.evm), ws.map((w) => bytesToHex(w.pq.publicKey)), sigs]);
+      console.log(`resumed by both watchers: ${r.transactionHash}`);
+      return;
+    }
+    case "drill": {
+      const d = loadDeployment();
+      const [seq, from, to] = await Promise.all([loadActor("sequencer"), loadActor(need(args[0], "from")), loadActor(need(args[1], "to"))]);
+      const res = await lyingBatch(d, seq, from, to.evm, toWei(need(args[2], "QOR")), 3n * WEI);
+      console.log(`lying batch ${res.index} submitted in block ${res.receipt.blockNumber}: ${res.receipt.transactionHash}`);
+      console.log(`honest post root ${res.honestRoot}\nclaimed post root ${res.claimedRoot} (credits the sequencer 3 QOR)`);
+      return;
+    }
     case "deposit": {
       const a = await loadActor(need(args[0], "name"));
       const r = await write(a, loadDeployment().rollup, "deposit", [], toWei(need(args[1], "QOR")));
@@ -151,6 +236,16 @@ async function main(argv: string[]) {
     default:
       console.log(usage);
   }
+}
+
+const SEQUENCER = process.env.SEQUENCER ?? "http://localhost:8787";
+const WATCHTOWER = process.env.WATCHTOWER ?? "http://localhost:8788";
+
+async function api(base: string, path: string, body?: unknown) {
+  const res = await fetch(`${base}${path}`, body ? { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) } : {});
+  const out = await res.json();
+  if (!res.ok) throw new Error(`${base}${path}: ${out.error ?? res.status}`);
+  return out;
 }
 
 function need(v: string | undefined, what: string): string {
