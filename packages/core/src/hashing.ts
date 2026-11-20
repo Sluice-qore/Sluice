@@ -1,26 +1,33 @@
 import { concat, encodeAbiParameters, encodePacked, keccak256, stringToHex } from "viem";
-import { KIND_DEPOSIT, KIND_EXIT, KIND_TRANSFER, ZERO32, ZERO_ADDRESS } from "./types.js";
-import type { Address, Hex, RollupTx, Step } from "./types.js";
+import { isInbox, KIND_DEPOSIT, KIND_EXIT, KIND_TRANSFER, ZERO32, ZERO_ADDRESS } from "./types.js";
+import type { Address, Hex, RollupTx, StateOpening, Step, TxBody, UserTx } from "./types.js";
 import { exitText, transferText } from "./texts.js";
 
 // Must match contracts/src/lib/Hashing.sol byte for byte.
 
 const lower = (a: Address) => a.toLowerCase() as Address;
 
-export function accountLeaf(account: Address, balance: bigint, nonce: bigint, exitTotal: bigint): Hex {
-  if (balance === 0n && nonce === 0n && exitTotal === 0n) return ZERO32;
+export function accountLeaf(account: Address, balance: bigint, nonce: bigint): Hex {
+  if (balance === 0n && nonce === 0n) return ZERO32;
+  return keccak256(encodePacked(["string", "address", "uint256", "uint64"], ["EG.acct.v2", lower(account), balance, nonce]));
+}
+
+export function stateDigest(s: StateOpening): Hex {
   return keccak256(
-    encodePacked(["string", "address", "uint256", "uint64", "uint256"], ["EG.acct.v1", lower(account), balance, nonce, exitTotal]),
+    encodePacked(["string", "bytes32", "uint256", "uint256"], ["EG.state.v2", s.accountsRoot, s.supply, s.exited]),
   );
 }
+
+export const GENESIS_OPENING: StateOpening = { accountsRoot: ZERO32, supply: 0n, exited: 0n };
+export const GENESIS: Hex = stateDigest(GENESIS_OPENING);
 
 export function pair(a: Hex, b: Hex): Hex {
   if (BigInt(a) === 0n && BigInt(b) === 0n) return ZERO32;
   return keccak256(concat([a, b]));
 }
 
-/** The root reached from `leaf` at `account` through 160 siblings, leaf level first. */
-export function stateRootFrom(account: Address, leaf: Hex, siblings: Hex[]): Hex {
+/** The accounts root reached from `leaf` at `account` through 160 siblings, leaf level first. */
+export function accountsRootFrom(account: Address, leaf: Hex, siblings: Hex[]): Hex {
   if (siblings.length !== 160) throw new Error(`expected 160 siblings, got ${siblings.length}`);
   const key = BigInt(account);
   let node = leaf;
@@ -30,32 +37,44 @@ export function stateRootFrom(account: Address, leaf: Hex, siblings: Hex[]): Hex
   return node;
 }
 
-export function depositTxHash(depositIndex: bigint, to: Address, amount: bigint): Hex {
-  return keccak256(encodePacked(["string", "uint64", "address", "uint256"], ["EG.dep.v1", depositIndex, lower(to), amount]));
+export function inboxTxHash(inboxIndex: bigint): Hex {
+  return keccak256(encodePacked(["string", "uint64"], ["EG.in.v2", inboxIndex]));
 }
 
 export function userTxHash(text: string, signature: Hex): Hex {
   return keccak256(
-    encodePacked(["string", "bytes32", "bytes32"], ["EG.utx.v1", keccak256(stringToHex(text)), keccak256(signature)]),
+    encodePacked(["string", "bytes32", "bytes32"], ["EG.utx.v2", keccak256(stringToHex(text)), keccak256(signature)]),
   );
 }
 
-export function txText(rollup: Address, tx: RollupTx): string {
-  if (tx.kind === KIND_TRANSFER) return transferText(rollup, tx.from, tx.to, tx.amount, tx.nonce);
-  if (tx.kind === KIND_EXIT) return exitText(rollup, tx.from, tx.amount, tx.nonce);
-  throw new Error("deposits have no text");
+export function txText(rollup: Address, tx: UserTx): string {
+  return tx.kind === KIND_TRANSFER
+    ? transferText(rollup, tx.from, tx.to, tx.amount, tx.nonce)
+    : exitText(rollup, tx.from, tx.to, tx.amount, tx.nonce);
 }
 
 export function txHash(rollup: Address, tx: RollupTx): Hex {
-  return tx.kind === KIND_DEPOSIT
-    ? depositTxHash(tx.depositIndex, tx.to, tx.amount)
-    : userTxHash(txText(rollup, tx), tx.signature);
+  return isInbox(tx) ? inboxTxHash(tx.index) : userTxHash(txText(rollup, tx), tx.signature);
 }
 
-export function transitionLeaf(index: number, txHash: Hex, preRoot: Hex, postRoot: Hex): Hex {
+export function transitionLeaf(
+  index: number,
+  txHash: Hex,
+  preState: Hex,
+  postState: Hex,
+  payTo: Address,
+  payAmount: bigint,
+): Hex {
   return keccak256(
-    encodePacked(["string", "uint32", "bytes32", "bytes32", "bytes32"], ["EG.tr.v1", index, txHash, preRoot, postRoot]),
+    encodePacked(
+      ["string", "uint32", "bytes32", "bytes32", "bytes32", "address", "uint256"],
+      ["EG.tr.v2", index, txHash, preState, postState, lower(payTo), payAmount],
+    ),
   );
+}
+
+export function stepLeaf(step: Step, index: number): Hex {
+  return transitionLeaf(index, step.txHash, stateDigest(step.pre), stateDigest(step.post), step.payTo, step.payAmount);
 }
 
 export function treeDepth(n: number): number {
@@ -97,7 +116,7 @@ export function transitionsRootFrom(leaf: Hex, index: number, proof: Hex[]): Hex
   return node;
 }
 
-const plainTransition = {
+export const plainTransitionAbi = {
   type: "tuple[]",
   components: [
     { name: "kind", type: "uint8" },
@@ -105,46 +124,54 @@ const plainTransition = {
     { name: "to", type: "address" },
     { name: "amount", type: "uint256" },
     { name: "nonce", type: "uint64" },
-    { name: "depositIndex", type: "uint64" },
+    { name: "inboxIndex", type: "uint64" },
     { name: "signature", type: "bytes" },
-    { name: "preRoot", type: "bytes32" },
-    { name: "postRoot", type: "bytes32" },
+    { name: "accountsRoot", type: "bytes32" },
+    { name: "supply", type: "uint256" },
+    { name: "exited", type: "uint256" },
+    { name: "payTo", type: "address" },
+    { name: "payAmount", type: "uint256" },
   ],
 } as const;
 
-export function encodePlaintext(steps: Pick<Step, "tx" | "pre" | "post">[]): Hex {
+export function bodyOf(tx: RollupTx): TxBody {
+  if (isInbox(tx)) {
+    const deposit = tx.kind === KIND_DEPOSIT;
+    return {
+      kind: tx.kind,
+      from: deposit ? ZERO_ADDRESS : tx.account,
+      to: deposit ? tx.account : tx.to,
+      amount: tx.amount,
+      nonce: deposit ? 0n : tx.nonce,
+      inboxIndex: tx.index,
+      signature: "0x",
+    };
+  }
+  return { kind: tx.kind, from: tx.from, to: tx.to, amount: tx.amount, nonce: tx.nonce, inboxIndex: 0n, signature: tx.signature };
+}
+
+/** The transfer or exit a body carries; undefined for other kinds. */
+export function userTxOf(b: TxBody): UserTx | undefined {
+  if (b.kind !== KIND_TRANSFER && b.kind !== KIND_EXIT) return undefined;
+  return { kind: b.kind, from: b.from, to: b.to, amount: b.amount, nonce: b.nonce, signature: b.signature };
+}
+
+export function encodePlaintext(steps: Step[]): Hex {
   return encodeAbiParameters(
-    [plainTransition],
+    [plainTransitionAbi],
     [
-      steps.map(({ tx, pre, post }) =>
-        tx.kind === KIND_DEPOSIT
-          ? {
-              kind: tx.kind,
-              from: ZERO_ADDRESS,
-              to: tx.to,
-              amount: tx.amount,
-              nonce: 0n,
-              depositIndex: tx.depositIndex,
-              signature: "0x" as Hex,
-              preRoot: pre,
-              postRoot: post,
-            }
-          : {
-              kind: tx.kind,
-              from: tx.from,
-              to: tx.to,
-              amount: tx.amount,
-              nonce: tx.nonce,
-              depositIndex: 0n,
-              signature: tx.signature,
-              preRoot: pre,
-              postRoot: post,
-            },
-      ),
+      steps.map((s) => ({
+        ...bodyOf(s.tx),
+        accountsRoot: s.post.accountsRoot,
+        supply: s.post.supply,
+        exited: s.post.exited,
+        payTo: s.payTo,
+        payAmount: s.payAmount,
+      })),
     ],
   );
 }
 
 export function plaintextHash(salt: Hex, plaintext: Hex): Hex {
-  return keccak256(encodePacked(["string", "bytes32", "bytes"], ["EG.plain.v1", salt, plaintext]));
+  return keccak256(encodePacked(["string", "bytes32", "bytes"], ["EG.plain.v2", salt, plaintext]));
 }

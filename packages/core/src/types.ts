@@ -8,37 +8,62 @@ export const UQOR = 10n ** 12n;
 export const KIND_DEPOSIT = 1;
 export const KIND_TRANSFER = 2;
 export const KIND_EXIT = 3;
+export const KIND_FORCED_EXIT = 4;
 
 export interface Account {
   balance: bigint;
   nonce: bigint;
-  exitTotal: bigint;
 }
 
-export interface DepositTx {
-  kind: typeof KIND_DEPOSIT;
-  depositIndex: bigint;
+/** What a state digest commits to (SPEC section 5). */
+export interface StateOpening {
+  accountsRoot: Hex;
+  supply: bigint;
+  exited: bigint;
+}
+
+/** A deposit or forced exit queued in the contract's inbox (SPEC section 6). */
+export interface InboxEntry {
+  kind: typeof KIND_DEPOSIT | typeof KIND_FORCED_EXIT;
+  index: bigint;
+  account: Address;
+  /** Forced exits: the payout destination. Zero for deposits. */
   to: Address;
   amount: bigint;
+  /** Forced exits only. */
+  nonce: bigint;
+  time: bigint;
 }
 
 export interface UserTx {
   kind: typeof KIND_TRANSFER | typeof KIND_EXIT;
   from: Address;
-  /** Zero for exits. */
+  /** Transfer: the recipient. Exit: the payout destination. */
   to: Address;
   amount: bigint;
   nonce: bigint;
   signature: Hex;
 }
 
-export type RollupTx = DepositTx | UserTx;
+export type RollupTx = InboxEntry | UserTx;
+
+export const isInbox = (tx: RollupTx): tx is InboxEntry => tx.kind === KIND_DEPOSIT || tx.kind === KIND_FORCED_EXIT;
+
+/** A transaction's fields as a fraud proof and the plaintext carry them (SPEC section 8). */
+export interface TxBody {
+  kind: number;
+  from: Address;
+  to: Address;
+  amount: bigint;
+  nonce: bigint;
+  inboxIndex: bigint;
+  signature: Hex;
+}
 
 export interface AccountProof {
   account: Address;
   balance: bigint;
   nonce: bigint;
-  exitTotal: bigint;
   siblings: Hex[];
 }
 
@@ -46,22 +71,26 @@ export interface AccountProof {
 export interface Step {
   tx: RollupTx;
   txHash: Hex;
-  pre: Hex;
-  post: Hex;
-  /** Deposit: recipient at pre. Transfer or exit: sender at pre. */
+  pre: StateOpening;
+  post: StateOpening;
+  payTo: Address;
+  payAmount: bigint;
+  /** Inbox: the entry's account at pre. Transfer or exit: the sender at pre. */
   first: AccountProof;
-  /** Transfer: recipient after the sender's update. */
+  /** Transfer: the recipient after the sender's update. */
   second?: AccountProof;
 }
 
 export interface BatchHeader {
   index: bigint;
-  prevRoot: Hex;
-  postRoot: Hex;
+  prevState: Hex;
+  accountsRoot: Hex;
+  supply: bigint;
+  exited: bigint;
   transitionsRoot: Hex;
   txCount: number;
-  depositsStart: bigint;
-  depositsEnd: bigint;
+  inboxStart: bigint;
+  inboxEnd: bigint;
   dataHash: Hex;
   plaintextHash: Hex;
 }

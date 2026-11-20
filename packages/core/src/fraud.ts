@@ -1,17 +1,21 @@
 import { bytesToHex, decodeAbiParameters } from "viem";
 import {
-  depositTxHash,
+  bodyOf,
+  inboxTxHash,
+  plainTransitionAbi,
   plaintextHash,
+  stateDigest,
   transitionLeaf,
   transitionProof,
   transitionsRoot,
   txText,
   userTxHash,
+  userTxOf,
 } from "./hashing.js";
 import { invalidReason, RollupState } from "./state.js";
 import type { Rules } from "./state.js";
-import { KIND_DEPOSIT, KIND_EXIT, KIND_TRANSFER } from "./types.js";
-import type { AccountProof, Address, BatchHeader, Hex, UserTx } from "./types.js";
+import { KIND_DEPOSIT, KIND_FORCED_EXIT } from "./types.js";
+import type { AccountProof, Address, BatchHeader, Hex, InboxEntry, StateOpening, Step, TxBody } from "./types.js";
 
 export const LINK_START = 1;
 export const LINK_END = 2;
@@ -20,35 +24,32 @@ export const LINK_GAP = 3;
 export interface Opening {
   index: number;
   txHash: Hex;
-  preRoot: Hex;
-  postRoot: Hex;
+  preState: Hex;
+  postState: Hex;
+  payTo: Address;
+  payAmount: bigint;
   proof: Hex[];
 }
 
-export interface TxBody {
-  kind: number;
-  from: Address;
-  to: Address;
-  amount: bigint;
-  nonce: bigint;
-  depositIndex: bigint;
-  signature: Hex;
-}
-
 export interface PlainEntry extends TxBody {
-  preRoot: Hex;
-  postRoot: Hex;
+  accountsRoot: Hex;
+  supply: bigint;
+  exited: bigint;
+  payTo: Address;
+  payAmount: bigint;
 }
 
 /** What the watcher should do about a batch. Each challenge maps to one contract call. */
 export type Verdict =
-  | { kind: "ok"; next: RollupState }
+  | { kind: "ok"; next: RollupState; payouts: Opening[] }
   | { kind: "unavailable"; reason: string }
   | { kind: "challengeData"; salt: Hex; plaintext: Hex; reason: string }
   | { kind: "challengeLink"; link: number; x: Opening; y: Opening; reason: string }
   | {
       kind: "challengeTransition";
       opening: Opening;
+      pre: StateOpening;
+      post: StateOpening;
       body: TxBody;
       first: AccountProof;
       second: AccountProof;
@@ -56,34 +57,26 @@ export type Verdict =
       reason: string;
     };
 
-const plainAbi = [
-  {
-    type: "tuple[]",
-    components: [
-      { name: "kind", type: "uint8" },
-      { name: "from", type: "address" },
-      { name: "to", type: "address" },
-      { name: "amount", type: "uint256" },
-      { name: "nonce", type: "uint64" },
-      { name: "depositIndex", type: "uint64" },
-      { name: "signature", type: "bytes" },
-      { name: "preRoot", type: "bytes32" },
-      { name: "postRoot", type: "bytes32" },
-    ],
-  },
-] as const;
-
 export function decodePlaintext(plaintext: Hex): PlainEntry[] | null {
   try {
-    return [...decodeAbiParameters(plainAbi, plaintext)[0]];
+    return [...decodeAbiParameters([plainTransitionAbi], plaintext)[0]];
   } catch {
     return null;
   }
 }
 
+export function headerState(h: BatchHeader): StateOpening {
+  return { accountsRoot: h.accountsRoot, supply: h.supply, exited: h.exited };
+}
+
+const same = (s: StateOpening, e: PlainEntry) =>
+  s.accountsRoot === e.accountsRoot && s.supply === e.supply && s.exited === e.exited;
+const samePayout = (step: Step, e: PlainEntry) =>
+  step.payTo.toLowerCase() === e.payTo.toLowerCase() && step.payAmount === e.payAmount;
+
 /**
- * Re-checks a batch against the trusted state at its prevRoot and returns the cheapest
- * provable fault, or the state after the batch.
+ * Re-checks a batch against the trusted state at its prevState and returns the cheapest
+ * provable fault, or the state after the batch with the payouts it records.
  */
 export function checkBatch(args: {
   state: RollupState;
@@ -91,7 +84,7 @@ export function checkBatch(args: {
   header: BatchHeader;
   salt: Hex;
   plaintext: Hex;
-  deposit(index: bigint): { to: Address; amount: bigint } | undefined;
+  inbox(index: bigint): InboxEntry | undefined;
 }): Verdict {
   const { header, rules, salt, plaintext } = args;
   if (plaintextHash(salt, plaintext) !== header.plaintextHash) {
@@ -104,77 +97,90 @@ export function checkBatch(args: {
   if (entries.length !== header.txCount) return data(`plaintext has ${entries.length} transitions`);
 
   const leaves: Hex[] = [];
+  const posts: Hex[] = [];
+  const hashes: Hex[] = [];
+  let pre = header.prevState;
   for (const [i, e] of entries.entries()) {
+    const user = userTxOf(e);
     let h: Hex;
-    if (e.kind === KIND_DEPOSIT) h = depositTxHash(e.depositIndex, e.to, e.amount);
-    else if (e.kind === KIND_TRANSFER || e.kind === KIND_EXIT) h = userTxHash(txText(rules.rollup, e as UserTx), e.signature);
+    if (e.kind === KIND_DEPOSIT || e.kind === KIND_FORCED_EXIT) h = inboxTxHash(e.inboxIndex);
+    else if (user) h = userTxHash(txText(rules.rollup, user), e.signature);
     else return data(`unknown kind ${e.kind} at ${i}`);
-    leaves.push(transitionLeaf(i, h, e.preRoot, e.postRoot));
+    const post = stateDigest(e);
+    leaves.push(transitionLeaf(i, h, pre, post, e.payTo, e.payAmount));
+    posts.push(post);
+    hashes.push(h);
+    pre = post;
   }
   if (transitionsRoot(leaves) !== header.transitionsRoot) return data("plaintext does not rebuild the transitions root");
 
   const opening = (i: number): Opening => ({
     index: i,
-    txHash: txHashOf(rules.rollup, entries[i]!),
-    preRoot: entries[i]!.preRoot,
-    postRoot: entries[i]!.postRoot,
+    txHash: hashes[i]!,
+    preState: i === 0 ? header.prevState : posts[i - 1]!,
+    postState: posts[i]!,
+    payTo: entries[i]!.payTo,
+    payAmount: entries[i]!.payAmount,
     proof: transitionProof(leaves, i),
   });
   const last = entries.length - 1;
-  if (entries[0]!.preRoot !== header.prevRoot) {
-    return { kind: "challengeLink", link: LINK_START, x: opening(0), y: opening(0), reason: "first transition does not start at prevRoot" };
-  }
-  for (let i = 1; i <= last; i++) {
-    if (entries[i]!.preRoot !== entries[i - 1]!.postRoot) {
-      return { kind: "challengeLink", link: LINK_GAP, x: opening(i - 1), y: opening(i), reason: `gap before transition ${i}` };
-    }
-  }
-  if (entries[last]!.postRoot !== header.postRoot) {
-    return { kind: "challengeLink", link: LINK_END, x: opening(last), y: opening(last), reason: "last transition does not end at postRoot" };
+  if (posts[last] !== stateDigest(headerState(header))) {
+    return { kind: "challengeLink", link: LINK_END, x: opening(last), y: opening(last), reason: "last transition does not end at the header's state" };
   }
 
   const state = args.state.clone();
-  if (state.root() !== header.prevRoot) throw new Error("watcher state is not at the batch's prevRoot");
-  const nDep = Number(header.depositsEnd - header.depositsStart);
+  if (state.digest() !== header.prevState) throw new Error("watcher state is not at the batch's prevState");
+  const nIn = Number(header.inboxEnd - header.inboxStart);
+  const payouts: Opening[] = [];
 
   for (const [i, e] of entries.entries()) {
     const unused = state.unusedProof();
+    const preOpening = state.opening();
     const fault = (reason: string, first: AccountProof, second: AccountProof, pubkey: Hex): Verdict => ({
       kind: "challengeTransition",
       opening: opening(i),
-      body: bodyOf(e),
+      pre: preOpening,
+      post: { accountsRoot: e.accountsRoot, supply: e.supply, exited: e.exited },
+      body: bodyOf(userTxOf(e) ?? inboxOf(e)),
       first,
       second,
       pubkey,
       reason: `transition ${i}: ${reason}`,
     });
 
-    if (e.kind === KIND_DEPOSIT) {
-      const q = args.deposit(e.depositIndex);
-      if (i >= nDep || e.depositIndex !== header.depositsStart + BigInt(i) || !q || q.amount !== e.amount || q.to.toLowerCase() !== e.to.toLowerCase()) {
-        return fault("deposit does not match the queue", unused, unused, "0x");
+    let step: Step;
+    if (e.kind === KIND_DEPOSIT || e.kind === KIND_FORCED_EXIT) {
+      const entry = i < nIn && e.inboxIndex === header.inboxStart + BigInt(i) ? args.inbox(e.inboxIndex) : undefined;
+      if (!entry) return fault("not the inbox entry this position must hold", unused, unused, "0x");
+      step = state.applyInbox(entry);
+      if (!same(step.post, e) || !samePayout(step, e)) return fault("wrong state or payout", step.first, unused, "0x");
+    } else {
+      const tx = userTxOf(e)!;
+      const key = rules.boundKey(tx.from);
+      const pubkey: Hex = key ? bytesToHex(key) : "0x";
+      if (i < nIn) return fault("a user transaction where an inbox entry must be", unused, unused, pubkey);
+      const reason = invalidReason(tx, state.get(tx.from), rules);
+      if (reason) return fault(reason, state.proof(tx.from), unused, pubkey);
+      step = state.applyUser(tx, rules);
+      if (!same(step.post, e) || !samePayout(step, e)) {
+        return fault("wrong state or payout", step.first, step.second ?? unused, pubkey);
       }
-      const step = state.applyDeposit({ kind: KIND_DEPOSIT, depositIndex: e.depositIndex, to: e.to, amount: e.amount });
-      if (step.post !== e.postRoot) return fault("wrong post root", step.first, unused, "0x");
-      continue;
     }
-
-    const tx = e as UserTx;
-    const key = rules.boundKey(tx.from);
-    const pubkey: Hex = key ? bytesToHex(key) : "0x";
-    if (i < nDep) return fault("user transaction inside the deposit range", unused, unused, pubkey);
-    const reason = invalidReason(tx, state.get(tx.from), rules);
-    if (reason) return fault(reason, state.proof(tx.from), unused, pubkey);
-    const step = state.applyUser(tx, rules);
-    if (step.post !== e.postRoot) return fault("wrong post root", step.first, step.second ?? unused, pubkey);
+    if (step.payAmount > 0n) payouts.push(opening(i));
   }
-  return { kind: "ok", next: state };
+  return { kind: "ok", next: state, payouts };
 }
 
-function bodyOf(e: PlainEntry): TxBody {
-  return { kind: e.kind, from: e.from, to: e.to, amount: e.amount, nonce: e.nonce, depositIndex: e.depositIndex, signature: e.signature };
-}
-
-function txHashOf(rollup: Address, e: PlainEntry): Hex {
-  return e.kind === KIND_DEPOSIT ? depositTxHash(e.depositIndex, e.to, e.amount) : userTxHash(txText(rollup, e as UserTx), e.signature);
+/** The inbox fields a plaintext entry carries, for building a fraud proof's body. */
+function inboxOf(e: PlainEntry): InboxEntry {
+  const deposit = e.kind === KIND_DEPOSIT;
+  return {
+    kind: deposit ? KIND_DEPOSIT : KIND_FORCED_EXIT,
+    index: e.inboxIndex,
+    account: deposit ? e.to : e.from,
+    to: deposit ? e.from : e.to,
+    amount: e.amount,
+    nonce: e.nonce,
+    time: 0n,
+  };
 }

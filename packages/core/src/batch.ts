@@ -1,8 +1,8 @@
 import { keccak256 } from "viem";
-import { encodePlaintext, plaintextHash, transitionLeaf, transitionsRoot } from "./hashing.js";
+import { encodePlaintext, plaintextHash, stepLeaf, transitionsRoot } from "./hashing.js";
 import { InvalidTx, RollupState } from "./state.js";
 import type { Rules } from "./state.js";
-import type { BatchHeader, DepositTx, Hex, Step, UserTx } from "./types.js";
+import type { BatchHeader, Hex, InboxEntry, Step, UserTx } from "./types.js";
 
 export interface DraftBatch {
   /** Header without dataHash, which depends on the sealed payload. */
@@ -15,20 +15,22 @@ export interface DraftBatch {
 }
 
 /**
- * Applies the pending deposits, then every valid user transaction, to `state` (mutated).
- * Invalid transactions are left out and reported, as the sequencer must not include them.
+ * Applies the given inbox entries, then every valid user transaction while there is room, to
+ * `state` (mutated). Invalid transactions are left out and reported, as the sequencer must not
+ * include them.
  */
 export function draftBatch(
   state: RollupState,
   rules: Rules,
-  args: { index: bigint; depositsStart: bigint; deposits: DepositTx[]; txs: UserTx[]; salt: Hex; maxTxs: number },
+  args: { index: bigint; inboxStart: bigint; inbox: InboxEntry[]; txs: UserTx[]; salt: Hex; maxTxs: number },
 ): DraftBatch {
-  const prevRoot = state.root();
+  if (args.inbox.length > args.maxTxs) throw new Error("more inbox entries than a batch holds");
+  const prevState = state.digest();
   const steps: Step[] = [];
   const rejected: DraftBatch["rejected"] = [];
-  args.deposits.forEach((d, i) => {
-    if (d.depositIndex !== args.depositsStart + BigInt(i)) throw new Error("deposits out of order");
-    steps.push(state.applyDeposit(d));
+  args.inbox.forEach((e, i) => {
+    if (e.index !== args.inboxStart + BigInt(i)) throw new Error("inbox entries out of order");
+    steps.push(state.applyInbox(e));
   });
   for (const tx of args.txs) {
     if (steps.length >= args.maxTxs) break;
@@ -41,17 +43,20 @@ export function draftBatch(
   }
   if (steps.length === 0) throw new Error("nothing to batch");
 
-  const leaves = steps.map((s, i) => transitionLeaf(i, s.txHash, s.pre, s.post));
+  const leaves = steps.map((s, i) => stepLeaf(s, i));
   const plaintext = encodePlaintext(steps);
+  const post = state.opening();
   return {
     header: {
       index: args.index,
-      prevRoot,
-      postRoot: state.root(),
+      prevState,
+      accountsRoot: post.accountsRoot,
+      supply: post.supply,
+      exited: post.exited,
       transitionsRoot: transitionsRoot(leaves),
       txCount: steps.length,
-      depositsStart: args.depositsStart,
-      depositsEnd: args.depositsStart + BigInt(args.deposits.length),
+      inboxStart: args.inboxStart,
+      inboxEnd: args.inboxStart + BigInt(args.inbox.length),
       plaintextHash: plaintextHash(args.salt, plaintext),
     },
     steps,

@@ -24,6 +24,11 @@ export const exitGovernorAbi = [
             "internalType": "address[]"
           },
           {
+            "name": "auditor",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
             "name": "adjudicator",
             "type": "address",
             "internalType": "contract Adjudicator"
@@ -39,12 +44,27 @@ export const exitGovernorAbi = [
             "internalType": "uint64"
           },
           {
+            "name": "slowPeriod",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
             "name": "revealWindow",
             "type": "uint64",
             "internalType": "uint64"
           },
           {
             "name": "freezeDuration",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "inclusionDelay",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "hatchDelay",
             "type": "uint64",
             "internalType": "uint64"
           },
@@ -59,12 +79,22 @@ export const exitGovernorAbi = [
             "internalType": "uint16"
           },
           {
+            "name": "budgetFloor",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
             "name": "minBond",
             "type": "uint256",
             "internalType": "uint256"
           },
           {
             "name": "minDeposit",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "minExit",
             "type": "uint256",
             "internalType": "uint256"
           },
@@ -164,6 +194,60 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
+    "name": "attest",
+    "inputs": [
+      {
+        "name": "b",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "signer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "pubkey",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "signature",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "attestedCount",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "auditor",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "batchCount",
     "inputs": [],
     "outputs": [
@@ -204,6 +288,19 @@ export const exitGovernorAbi = [
   {
     "type": "function",
     "name": "bond",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "budgetFloor",
     "inputs": [],
     "outputs": [
       {
@@ -303,14 +400,24 @@ export const exitGovernorAbi = [
             "internalType": "bytes32"
           },
           {
-            "name": "preRoot",
+            "name": "preState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
             "name": "proof",
@@ -335,14 +442,24 @@ export const exitGovernorAbi = [
             "internalType": "bytes32"
           },
           {
-            "name": "preRoot",
+            "name": "preState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
             "name": "proof",
@@ -393,19 +510,73 @@ export const exitGovernorAbi = [
             "internalType": "bytes32"
           },
           {
-            "name": "preRoot",
+            "name": "preState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
             "name": "proof",
             "type": "bytes32[]",
             "internalType": "bytes32[]"
+          }
+        ]
+      },
+      {
+        "name": "pre",
+        "type": "tuple",
+        "internalType": "struct StateOpening",
+        "components": [
+          {
+            "name": "accountsRoot",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "supply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "exited",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "post",
+        "type": "tuple",
+        "internalType": "struct StateOpening",
+        "components": [
+          {
+            "name": "accountsRoot",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "supply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "exited",
+            "type": "uint256",
+            "internalType": "uint256"
           }
         ]
       },
@@ -440,7 +611,7 @@ export const exitGovernorAbi = [
             "internalType": "uint64"
           },
           {
-            "name": "depositIndex",
+            "name": "inboxIndex",
             "type": "uint64",
             "internalType": "uint64"
           },
@@ -472,11 +643,6 @@ export const exitGovernorAbi = [
             "internalType": "uint64"
           },
           {
-            "name": "exitTotal",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
             "name": "siblings",
             "type": "bytes32[]",
             "internalType": "bytes32[]"
@@ -502,11 +668,6 @@ export const exitGovernorAbi = [
             "name": "nonce",
             "type": "uint64",
             "internalType": "uint64"
-          },
-          {
-            "name": "exitTotal",
-            "type": "uint256",
-            "internalType": "uint256"
           },
           {
             "name": "siblings",
@@ -539,37 +700,54 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "claimExit",
+    "name": "claimPayout",
     "inputs": [
-      {
-        "name": "account",
-        "type": "address",
-        "internalType": "address"
-      },
       {
         "name": "b",
         "type": "uint64",
         "internalType": "uint64"
       },
       {
-        "name": "balance",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "nonce",
-        "type": "uint64",
-        "internalType": "uint64"
-      },
-      {
-        "name": "exitTotal",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "siblings",
-        "type": "bytes32[]",
-        "internalType": "bytes32[]"
+        "name": "t",
+        "type": "tuple",
+        "internalType": "struct Opening",
+        "components": [
+          {
+            "name": "index",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "txHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "preState",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "postState",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "proof",
+            "type": "bytes32[]",
+            "internalType": "bytes32[]"
+          }
+        ]
       }
     ],
     "outputs": [
@@ -583,25 +761,6 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "claimedTotal",
-    "inputs": [
-      {
-        "name": "",
-        "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "claims",
     "inputs": [
       {
@@ -612,14 +771,9 @@ export const exitGovernorAbi = [
     ],
     "outputs": [
       {
-        "name": "account",
+        "name": "to",
         "type": "address",
         "internalType": "address"
-      },
-      {
-        "name": "batchIndex",
-        "type": "uint64",
-        "internalType": "uint64"
       },
       {
         "name": "vetoed",
@@ -648,43 +802,6 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "depositCount",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "depositQueue",
-    "inputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "to",
-        "type": "address",
-        "internalType": "address"
-      },
-      {
-        "name": "amount",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "escrow",
     "inputs": [],
     "outputs": [
@@ -695,6 +812,44 @@ export const exitGovernorAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "forceExit",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "to",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "nonce",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "pubkey",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "signature",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -752,12 +907,12 @@ export const exitGovernorAbi = [
         "internalType": "struct ExitGovernor.Batch",
         "components": [
           {
-            "name": "prevRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "accountsRoot",
             "type": "bytes32",
             "internalType": "bytes32"
           },
@@ -777,12 +932,27 @@ export const exitGovernorAbi = [
             "internalType": "bytes32"
           },
           {
-            "name": "depositsStart",
+            "name": "supply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "exited",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "inboxStart",
             "type": "uint64",
             "internalType": "uint64"
           },
           {
-            "name": "depositsEnd",
+            "name": "inboxEnd",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "submittedAt",
             "type": "uint64",
             "internalType": "uint64"
           },
@@ -790,11 +960,6 @@ export const exitGovernorAbi = [
             "name": "txCount",
             "type": "uint32",
             "internalType": "uint32"
-          },
-          {
-            "name": "submittedAt",
-            "type": "uint64",
-            "internalType": "uint64"
           },
           {
             "name": "revealDeadline",
@@ -805,6 +970,11 @@ export const exitGovernorAbi = [
             "name": "revealed",
             "type": "bool",
             "internalType": "bool"
+          },
+          {
+            "name": "attester",
+            "type": "address",
+            "internalType": "address"
           }
         ]
       }
@@ -813,7 +983,7 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "headDepositsEnd",
+    "name": "hatchDelay",
     "inputs": [],
     "outputs": [
       {
@@ -826,13 +996,206 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "headRoot",
+    "name": "hatchExit",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "balance",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "nonce",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "siblings",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "hatchExited",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "hatchInboxEnd",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "hatchOpen",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "hatchRoot",
     "inputs": [],
     "outputs": [
       {
         "name": "",
         "type": "bytes32",
         "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "headInboxEnd",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "headState",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "headTotals",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "supply",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "exited",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "inbox",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "kind",
+        "type": "uint8",
+        "internalType": "uint8"
+      },
+      {
+        "name": "time",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "to",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "nonce",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "inboxLength",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "inclusionDelay",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ],
     "stateMutability": "view"
@@ -948,6 +1311,26 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
+    "name": "minExit",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "openHatch",
+    "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "owed",
     "inputs": [
       {
@@ -961,6 +1344,25 @@ export const exitGovernorAbi = [
         "name": "",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "payoutClaimed",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "stateMutability": "view"
@@ -1014,7 +1416,7 @@ export const exitGovernorAbi = [
         "internalType": "address"
       },
       {
-        "name": "b",
+        "name": "subject",
         "type": "uint64",
         "internalType": "uint64"
       },
@@ -1051,6 +1453,44 @@ export const exitGovernorAbi = [
         "name": "",
         "type": "uint16",
         "internalType": "uint16"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "refundDeposit",
+    "inputs": [
+      {
+        "name": "k",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "refunded",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
       }
     ],
     "stateMutability": "view"
@@ -1168,12 +1608,25 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
+    "name": "slowPeriod",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "submitBatch",
     "inputs": [
       {
         "name": "h",
         "type": "tuple",
-        "internalType": "struct ExitGovernor.BatchHeader",
+        "internalType": "struct BatchHeader",
         "components": [
           {
             "name": "index",
@@ -1181,14 +1634,24 @@ export const exitGovernorAbi = [
             "internalType": "uint64"
           },
           {
-            "name": "prevRoot",
+            "name": "prevState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "accountsRoot",
             "type": "bytes32",
             "internalType": "bytes32"
+          },
+          {
+            "name": "supply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "exited",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
             "name": "transitionsRoot",
@@ -1201,12 +1664,12 @@ export const exitGovernorAbi = [
             "internalType": "uint32"
           },
           {
-            "name": "depositsStart",
+            "name": "inboxStart",
             "type": "uint64",
             "internalType": "uint64"
           },
           {
-            "name": "depositsEnd",
+            "name": "inboxEnd",
             "type": "uint64",
             "internalType": "uint64"
           },
@@ -1366,6 +1829,25 @@ export const exitGovernorAbi = [
   },
   {
     "type": "event",
+    "name": "BatchAttested",
+    "inputs": [
+      {
+        "name": "index",
+        "type": "uint64",
+        "indexed": true,
+        "internalType": "uint64"
+      },
+      {
+        "name": "signer",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "BatchRejected",
     "inputs": [
       {
@@ -1406,16 +1888,34 @@ export const exitGovernorAbi = [
         "internalType": "uint64"
       },
       {
-        "name": "prevRoot",
+        "name": "prevState",
         "type": "bytes32",
         "indexed": false,
         "internalType": "bytes32"
       },
       {
-        "name": "postRoot",
+        "name": "postState",
         "type": "bytes32",
         "indexed": false,
         "internalType": "bytes32"
+      },
+      {
+        "name": "accountsRoot",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
+      },
+      {
+        "name": "supply",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "exited",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
       },
       {
         "name": "transitionsRoot",
@@ -1430,13 +1930,13 @@ export const exitGovernorAbi = [
         "internalType": "uint32"
       },
       {
-        "name": "depositsStart",
+        "name": "inboxStart",
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
       },
       {
-        "name": "depositsEnd",
+        "name": "inboxEnd",
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
@@ -1505,7 +2005,7 @@ export const exitGovernorAbi = [
     "name": "DepositQueued",
     "inputs": [
       {
-        "name": "index",
+        "name": "inboxIndex",
         "type": "uint64",
         "indexed": true,
         "internalType": "uint64"
@@ -1527,6 +2027,50 @@ export const exitGovernorAbi = [
   },
   {
     "type": "event",
+    "name": "DepositRefunded",
+    "inputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "inboxIndex",
+        "type": "uint64",
+        "indexed": true,
+        "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "ExitClaimed",
+    "inputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "batchIndex",
+        "type": "uint64",
+        "indexed": true,
+        "internalType": "uint64"
+      },
+      {
+        "name": "position",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "ExitPaid",
     "inputs": [
       {
@@ -1536,7 +2080,7 @@ export const exitGovernorAbi = [
         "internalType": "uint256"
       },
       {
-        "name": "account",
+        "name": "to",
         "type": "address",
         "indexed": true,
         "internalType": "address"
@@ -1564,7 +2108,44 @@ export const exitGovernorAbi = [
   },
   {
     "type": "event",
-    "name": "ExitQueued",
+    "name": "ForcedExitQueued",
+    "inputs": [
+      {
+        "name": "inboxIndex",
+        "type": "uint64",
+        "indexed": true,
+        "internalType": "uint64"
+      },
+      {
+        "name": "account",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "to",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      },
+      {
+        "name": "nonce",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "HatchExitQueued",
     "inputs": [
       {
         "name": "claimId",
@@ -1577,18 +2158,31 @@ export const exitGovernorAbi = [
         "type": "address",
         "indexed": true,
         "internalType": "address"
-      },
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "HatchOpened",
+    "inputs": [
       {
-        "name": "amount",
-        "type": "uint256",
-        "indexed": false,
-        "internalType": "uint256"
-      },
-      {
-        "name": "batchIndex",
+        "name": "batches",
         "type": "uint64",
         "indexed": false,
         "internalType": "uint64"
+      },
+      {
+        "name": "inboxEnd",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "accountsRoot",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
       }
     ],
     "anonymous": false
@@ -1618,6 +2212,31 @@ export const exitGovernorAbi = [
     "inputs": [
       {
         "name": "account",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "PayoutQueued",
+    "inputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "to",
         "type": "address",
         "indexed": true,
         "internalType": "address"
@@ -1684,7 +2303,17 @@ export const exitGovernorAbi = [
   },
   {
     "type": "error",
+    "name": "AlreadyClaimed",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "BadAmount",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "BadChainId",
     "inputs": []
   },
   {
@@ -1696,22 +2325,6 @@ export const exitGovernorAbi = [
     "type": "error",
     "name": "BadHeader",
     "inputs": []
-  },
-  {
-    "type": "error",
-    "name": "BadProofLength",
-    "inputs": [
-      {
-        "name": "expected",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "got",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ]
   },
   {
     "type": "error",
@@ -1763,6 +2376,32 @@ export const exitGovernorAbi = [
         "name": "minBond",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "HatchIsOpen",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "HatchNotDue",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "HatchNotOpen",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "InboxOverdue",
+    "inputs": [
+      {
+        "name": "inboxIndex",
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ]
   },
@@ -1823,6 +2462,28 @@ export const exitGovernorAbi = [
         "name": "id",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "NoSuchEntry",
+    "inputs": [
+      {
+        "name": "inboxIndex",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "NotAttester",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
       }
     ]
   },
@@ -1902,6 +2563,27 @@ export const exitGovernorAbi = [
   },
   {
     "type": "error",
+    "name": "Unbalanced",
+    "inputs": [
+      {
+        "name": "deposited",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "supply",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "exited",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "WrongKey",
     "inputs": [
       {
@@ -1914,6 +2596,190 @@ export const exitGovernorAbi = [
 ] as const;
 
 export const adjudicatorAbi = [
+  {
+    "type": "function",
+    "name": "accountsRootOf",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "balance",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "nonce",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "siblings",
+        "type": "bytes32[]",
+        "internalType": "bytes32[]"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "attestSigned",
+    "inputs": [
+      {
+        "name": "prefix",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "rollup",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "signer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "batchIndex",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "postState",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "dataHash",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      },
+      {
+        "name": "pubkey",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "signature",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "batchSigned",
+    "inputs": [
+      {
+        "name": "prefix",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "rollup",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "h",
+        "type": "tuple",
+        "internalType": "struct BatchHeader",
+        "components": [
+          {
+            "name": "index",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "prevState",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "accountsRoot",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "supply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "exited",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "transitionsRoot",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "txCount",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "inboxStart",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "inboxEnd",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "dataHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "plaintextHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          }
+        ]
+      },
+      {
+        "name": "pubkey",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "signature",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
   {
     "type": "function",
     "name": "checkData",
@@ -1929,12 +2795,12 @@ export const adjudicatorAbi = [
         "internalType": "struct BatchView",
         "components": [
           {
-            "name": "prevRoot",
+            "name": "prevState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
@@ -1949,12 +2815,12 @@ export const adjudicatorAbi = [
             "internalType": "uint32"
           },
           {
-            "name": "depositsStart",
+            "name": "inboxStart",
             "type": "uint64",
             "internalType": "uint64"
           },
           {
-            "name": "depositsEnd",
+            "name": "inboxEnd",
             "type": "uint64",
             "internalType": "uint64"
           }
@@ -1985,12 +2851,12 @@ export const adjudicatorAbi = [
         "internalType": "struct BatchView",
         "components": [
           {
-            "name": "prevRoot",
+            "name": "prevState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
@@ -2005,12 +2871,12 @@ export const adjudicatorAbi = [
             "internalType": "uint32"
           },
           {
-            "name": "depositsStart",
+            "name": "inboxStart",
             "type": "uint64",
             "internalType": "uint64"
           },
           {
-            "name": "depositsEnd",
+            "name": "inboxEnd",
             "type": "uint64",
             "internalType": "uint64"
           }
@@ -2037,14 +2903,24 @@ export const adjudicatorAbi = [
             "internalType": "bytes32"
           },
           {
-            "name": "preRoot",
+            "name": "preState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
             "name": "proof",
@@ -2069,14 +2945,24 @@ export const adjudicatorAbi = [
             "internalType": "bytes32"
           },
           {
-            "name": "preRoot",
+            "name": "preState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
             "name": "proof",
@@ -2120,12 +3006,12 @@ export const adjudicatorAbi = [
             "internalType": "struct BatchView",
             "components": [
               {
-                "name": "prevRoot",
+                "name": "prevState",
                 "type": "bytes32",
                 "internalType": "bytes32"
               },
               {
-                "name": "postRoot",
+                "name": "postState",
                 "type": "bytes32",
                 "internalType": "bytes32"
               },
@@ -2140,31 +3026,58 @@ export const adjudicatorAbi = [
                 "internalType": "uint32"
               },
               {
-                "name": "depositsStart",
+                "name": "inboxStart",
                 "type": "uint64",
                 "internalType": "uint64"
               },
               {
-                "name": "depositsEnd",
+                "name": "inboxEnd",
                 "type": "uint64",
                 "internalType": "uint64"
               }
             ]
           },
           {
-            "name": "depositTo",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "depositAmount",
-            "type": "uint256",
-            "internalType": "uint256"
+            "name": "entry",
+            "type": "tuple",
+            "internalType": "struct InboxView",
+            "components": [
+              {
+                "name": "kind",
+                "type": "uint8",
+                "internalType": "uint8"
+              },
+              {
+                "name": "account",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "to",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "amount",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "nonce",
+                "type": "uint64",
+                "internalType": "uint64"
+              }
+            ]
           },
           {
             "name": "senderKeyHash",
             "type": "bytes32",
             "internalType": "bytes32"
+          },
+          {
+            "name": "minExit",
+            "type": "uint256",
+            "internalType": "uint256"
           }
         ]
       },
@@ -2184,19 +3097,73 @@ export const adjudicatorAbi = [
             "internalType": "bytes32"
           },
           {
-            "name": "preRoot",
+            "name": "preState",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
+            "name": "postState",
             "type": "bytes32",
             "internalType": "bytes32"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
           },
           {
             "name": "proof",
             "type": "bytes32[]",
             "internalType": "bytes32[]"
+          }
+        ]
+      },
+      {
+        "name": "pre",
+        "type": "tuple",
+        "internalType": "struct StateOpening",
+        "components": [
+          {
+            "name": "accountsRoot",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "supply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "exited",
+            "type": "uint256",
+            "internalType": "uint256"
+          }
+        ]
+      },
+      {
+        "name": "post",
+        "type": "tuple",
+        "internalType": "struct StateOpening",
+        "components": [
+          {
+            "name": "accountsRoot",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "supply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "exited",
+            "type": "uint256",
+            "internalType": "uint256"
           }
         ]
       },
@@ -2231,7 +3198,7 @@ export const adjudicatorAbi = [
             "internalType": "uint64"
           },
           {
-            "name": "depositIndex",
+            "name": "inboxIndex",
             "type": "uint64",
             "internalType": "uint64"
           },
@@ -2263,11 +3230,6 @@ export const adjudicatorAbi = [
             "internalType": "uint64"
           },
           {
-            "name": "exitTotal",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
             "name": "siblings",
             "type": "bytes32[]",
             "internalType": "bytes32[]"
@@ -2293,11 +3255,6 @@ export const adjudicatorAbi = [
             "name": "nonce",
             "type": "uint64",
             "internalType": "uint64"
-          },
-          {
-            "name": "exitTotal",
-            "type": "uint256",
-            "internalType": "uint256"
           },
           {
             "name": "siblings",
@@ -2363,7 +3320,7 @@ export const adjudicatorAbi = [
             "internalType": "uint64"
           },
           {
-            "name": "depositIndex",
+            "name": "inboxIndex",
             "type": "uint64",
             "internalType": "uint64"
           },
@@ -2373,16 +3330,146 @@ export const adjudicatorAbi = [
             "internalType": "bytes"
           },
           {
-            "name": "preRoot",
+            "name": "accountsRoot",
             "type": "bytes32",
             "internalType": "bytes32"
           },
           {
-            "name": "postRoot",
-            "type": "bytes32",
-            "internalType": "bytes32"
+            "name": "supply",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "exited",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
           }
         ]
+      }
+    ],
+    "stateMutability": "pure"
+  },
+  {
+    "type": "function",
+    "name": "exitSigned",
+    "inputs": [
+      {
+        "name": "prefix",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "rollup",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "from",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "to",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "nonce",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "pubkey",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "signature",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "openingRoot",
+    "inputs": [
+      {
+        "name": "t",
+        "type": "tuple",
+        "internalType": "struct Opening",
+        "components": [
+          {
+            "name": "index",
+            "type": "uint32",
+            "internalType": "uint32"
+          },
+          {
+            "name": "txHash",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "preState",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "postState",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "payTo",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "payAmount",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "proof",
+            "type": "bytes32[]",
+            "internalType": "bytes32[]"
+          }
+        ]
+      },
+      {
+        "name": "txCount",
+        "type": "uint32",
+        "internalType": "uint32"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
       }
     ],
     "stateMutability": "pure"

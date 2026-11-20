@@ -1,25 +1,29 @@
-import { accountLeaf, txHash, txText } from "./hashing.js";
+import { accountLeaf, stateDigest, txHash, txText } from "./hashing.js";
 import { verifyText } from "./mldsa.js";
 import { SparseMerkleTree } from "./smt.js";
-import { KIND_EXIT, KIND_TRANSFER, UQOR, ZERO_ADDRESS } from "./types.js";
-import type { Account, AccountProof, Address, DepositTx, Hex, Step, UserTx } from "./types.js";
+import { KIND_DEPOSIT, KIND_TRANSFER, UQOR, ZERO_ADDRESS } from "./types.js";
+import type { Account, AccountProof, Address, Hex, InboxEntry, StateOpening, Step, UserTx } from "./types.js";
 
 const MAX_U64 = 2n ** 64n - 1n;
 
 export interface Rules {
   rollup: Address;
   chainId: string;
+  minExit: bigint;
   /** The account's key as bound in the contract, or undefined if not bound. */
   boundKey(account: Address): Uint8Array | undefined;
 }
 
 export class InvalidTx extends Error {}
 
-/** Why a transfer or exit breaks SPEC section 6, given the sender's state; null if it is valid. */
+/** Why a transfer or exit breaks SPEC section 7, given the sender's state; null if it is valid. */
 export function invalidReason(tx: UserTx, sender: Account, rules: Rules): string | null {
-  if (tx.amount <= 0n || tx.amount % UQOR !== 0n) return "amount must be a positive whole number of uqor";
-  if (tx.kind === KIND_TRANSFER && (tx.to.toLowerCase() === tx.from.toLowerCase() || BigInt(tx.to) === 0n)) {
-    return "bad recipient";
+  if (tx.amount % UQOR !== 0n || BigInt(tx.to) === 0n) return "amount must be whole uqor, to a nonzero address";
+  if (tx.kind === KIND_TRANSFER) {
+    if (tx.amount <= 0n) return "amount must be positive";
+    if (tx.to.toLowerCase() === tx.from.toLowerCase()) return "a transfer to oneself";
+  } else if (tx.amount < rules.minExit) {
+    return `an exit below the minimum of ${rules.minExit}`;
   }
   if (tx.nonce !== sender.nonce) return `nonce ${tx.nonce}, expected ${sender.nonce}`;
   if (tx.amount > sender.balance) return "amount exceeds balance";
@@ -30,23 +34,29 @@ export function invalidReason(tx: UserTx, sender: Account, rules: Rules): string
   return null;
 }
 
+/** The accounts, their tree, and the two totals: supply (all balances) and exited. */
 export class RollupState {
   private accounts = new Map<string, Account>();
   private tree = new SparseMerkleTree();
+  private supply = 0n;
+  private exited = 0n;
 
   constructor(readonly rollup: Address) {}
 
   get(account: Address): Account {
-    return this.accounts.get(account.toLowerCase()) ?? { balance: 0n, nonce: 0n, exitTotal: 0n };
+    return this.accounts.get(account.toLowerCase()) ?? { balance: 0n, nonce: 0n };
   }
 
-  root(): Hex {
-    return this.tree.root();
+  opening(): StateOpening {
+    return { accountsRoot: this.tree.root(), supply: this.supply, exited: this.exited };
+  }
+
+  digest(): Hex {
+    return stateDigest(this.opening());
   }
 
   proof(account: Address): AccountProof {
-    const a = this.get(account);
-    return { account, ...a, siblings: this.tree.siblings(account) };
+    return { account, ...this.get(account), siblings: this.tree.siblings(account) };
   }
 
   entries(): [Address, Account][] {
@@ -57,20 +67,34 @@ export class RollupState {
     const s = new RollupState(this.rollup);
     s.accounts = new Map([...this.accounts].map(([k, v]) => [k, { ...v }]));
     s.tree = this.tree.clone();
+    s.supply = this.supply;
+    s.exited = this.exited;
     return s;
   }
 
   private put(account: Address, a: Account) {
     this.accounts.set(account.toLowerCase(), a);
-    this.tree.set(account, accountLeaf(account, a.balance, a.nonce, a.exitTotal));
+    this.tree.set(account, accountLeaf(account, a.balance, a.nonce));
   }
 
-  applyDeposit(tx: DepositTx): Step {
-    const pre = this.root();
-    const first = this.proof(tx.to);
-    const a = this.get(tx.to);
-    this.put(tx.to, { ...a, balance: a.balance + tx.amount });
-    return { tx, txHash: txHash(this.rollup, tx), pre, post: this.root(), first };
+  /** A deposit always credits its account. A forced exit takes effect only if its nonce and the balance allow. */
+  applyInbox(entry: InboxEntry): Step {
+    const pre = this.opening();
+    const first = this.proof(entry.account);
+    const a = this.get(entry.account);
+    let payTo = ZERO_ADDRESS;
+    let payAmount = 0n;
+    if (entry.kind === KIND_DEPOSIT) {
+      this.put(entry.account, { ...a, balance: a.balance + entry.amount });
+      this.supply += entry.amount;
+    } else if (entry.nonce === a.nonce && entry.amount <= a.balance && a.nonce !== MAX_U64) {
+      this.put(entry.account, { balance: a.balance - entry.amount, nonce: a.nonce + 1n });
+      this.supply -= entry.amount;
+      this.exited += entry.amount;
+      payTo = entry.to;
+      payAmount = entry.amount;
+    }
+    return { tx: entry, txHash: txHash(this.rollup, entry), pre, post: this.opening(), payTo, payAmount, first };
   }
 
   applyUser(tx: UserTx, rules: Rules): Step {
@@ -78,20 +102,23 @@ export class RollupState {
     const reason = invalidReason(tx, sender, rules);
     if (reason) throw new InvalidTx(reason);
 
-    const pre = this.root();
+    const pre = this.opening();
     const first = this.proof(tx.from);
-    this.put(tx.from, {
-      balance: sender.balance - tx.amount,
-      nonce: sender.nonce + 1n,
-      exitTotal: tx.kind === KIND_EXIT ? sender.exitTotal + tx.amount : sender.exitTotal,
-    });
+    this.put(tx.from, { balance: sender.balance - tx.amount, nonce: sender.nonce + 1n });
     let second: AccountProof | undefined;
+    let payTo = ZERO_ADDRESS;
+    let payAmount = 0n;
     if (tx.kind === KIND_TRANSFER) {
       second = this.proof(tx.to);
       const r = this.get(tx.to);
       this.put(tx.to, { ...r, balance: r.balance + tx.amount });
+    } else {
+      this.supply -= tx.amount;
+      this.exited += tx.amount;
+      payTo = tx.to;
+      payAmount = tx.amount;
     }
-    return { tx, txHash: txHash(this.rollup, tx), pre, post: this.root(), first, second };
+    return { tx, txHash: txHash(this.rollup, tx), pre, post: this.opening(), payTo, payAmount, first, second };
   }
 
   /** An empty proof slot for challenge calls that do not read it. */

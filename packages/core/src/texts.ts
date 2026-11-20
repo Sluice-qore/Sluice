@@ -1,6 +1,6 @@
 import type { Address, BatchHeader, Hex } from "./types.js";
 
-// The exact texts the contract rebuilds and checks (SPEC.md sections 4, 6, 7, 12).
+// The exact texts the contracts rebuild and check (SPEC.md sections 4, 7 to 9, 14 and 17).
 
 const addr = (a: Address) => a.toLowerCase();
 const b32 = (x: Hex) => x.toLowerCase();
@@ -11,11 +11,11 @@ export function signingPrefix(chainId: string): string {
   return `qorechain-msg-v1|${chainId}|`;
 }
 
-export function transferText(rollup: Address, from: Address, to: Address, amount: bigint, nonce: bigint): string {
+function userTx(kind: string, rollup: Address, from: Address, to: Address, amount: bigint, nonce: bigint): string {
   return [
-    "exitgov:tx:v1",
+    "exitgov:tx:v2",
     `rollup:${addr(rollup)}`,
-    "kind:transfer",
+    `kind:${kind}`,
     `from:${addr(from)}`,
     `to:${addr(to)}`,
     `amount:${dec(amount)}`,
@@ -23,29 +23,40 @@ export function transferText(rollup: Address, from: Address, to: Address, amount
   ].join("\n");
 }
 
-export function exitText(rollup: Address, from: Address, amount: bigint, nonce: bigint): string {
-  return [
-    "exitgov:tx:v1",
-    `rollup:${addr(rollup)}`,
-    "kind:exit",
-    `from:${addr(from)}`,
-    `amount:${dec(amount)}`,
-    `nonce:${dec(nonce)}`,
-  ].join("\n");
+export function transferText(rollup: Address, from: Address, to: Address, amount: bigint, nonce: bigint): string {
+  return userTx("transfer", rollup, from, to, amount, nonce);
+}
+
+/** Also the text a forced exit carries. */
+export function exitText(rollup: Address, from: Address, to: Address, amount: bigint, nonce: bigint): string {
+  return userTx("exit", rollup, from, to, amount, nonce);
 }
 
 export function batchText(rollup: Address, h: BatchHeader): string {
   return [
-    "exitgov:batch:v1",
+    "exitgov:batch:v2",
     `rollup:${addr(rollup)}`,
     `index:${dec(h.index)}`,
-    `prev:${b32(h.prevRoot)}`,
-    `post:${b32(h.postRoot)}`,
+    `prev:${b32(h.prevState)}`,
+    `accounts:${b32(h.accountsRoot)}`,
+    `supply:${dec(h.supply)}`,
+    `exited:${dec(h.exited)}`,
     `transitions:${b32(h.transitionsRoot)}`,
     `txs:${dec(h.txCount)}`,
-    `deposits:${dec(h.depositsStart)}..${dec(h.depositsEnd)}`,
+    `inbox:${dec(h.inboxStart)}..${dec(h.inboxEnd)}`,
     `data:${b32(h.dataHash)}`,
     `plain:${b32(h.plaintextHash)}`,
+  ].join("\n");
+}
+
+export function attestText(rollup: Address, signer: Address, batchIndex: bigint, postState: Hex, dataHash: Hex): string {
+  return [
+    "exitgov:attest:v1",
+    `rollup:${addr(rollup)}`,
+    `signer:${addr(signer)}`,
+    `batch:${dec(batchIndex)}`,
+    `state:${b32(postState)}`,
+    `data:${b32(dataHash)}`,
   ].join("\n");
 }
 
@@ -68,4 +79,9 @@ export function resumeText(rollup: Address, watcher: Address, freezeCount: bigin
 
 export function vetoText(rollup: Address, watcher: Address, claimId: bigint): string {
   return ["exitgov:veto:v1", `rollup:${addr(rollup)}`, `watcher:${addr(watcher)}`, `claim:${dec(claimId)}`].join("\n");
+}
+
+/** Signed by an account to read its own data from the services; not checked on chain. */
+export function signinText(rollup: Address, account: Address, expires: bigint): string {
+  return ["exitgov:signin:v1", `rollup:${addr(rollup)}`, `account:${addr(account)}`, `expires:${dec(expires)}`].join("\n");
 }

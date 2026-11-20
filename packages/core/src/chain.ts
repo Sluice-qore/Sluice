@@ -1,7 +1,9 @@
 import { decodeFunctionData, formatEther, hexToBytes, keccak256, parseEventLogs } from "viem";
 import type { PublicClient } from "viem";
 import { exitGovernorAbi } from "./abi.js";
-import { accountLeaf, stateRootFrom } from "./hashing.js";
+import type { Opening } from "./fraud.js";
+import { headerState } from "./fraud.js";
+import { accountLeaf, accountsRootFrom, stateDigest, transitionLeaf, transitionsRootFrom } from "./hashing.js";
 import { verifyText } from "./mldsa.js";
 import { batchText } from "./texts.js";
 import type { AccountProof, Address, BatchHeader, Hex } from "./types.js";
@@ -45,15 +47,18 @@ export async function submittedBatches(client: PublicClient, rollup: Address, fr
   return out;
 }
 
-export interface Receipt {
-  version: "exitgov-receipt-v1";
+/**
+ * A settlement receipt (SPEC section 16): a signed batch header plus either an account's leaf
+ * (its balance and nonce in that batch) or a transition opening (a payout the batch records).
+ */
+export type Receipt = {
+  version: "exitgov-receipt-v2";
   chainId: string;
   evmChainId: number;
   rollup: Address;
   batch: BatchHeader & { submitTx: Hex; block: bigint };
   sequencer: { address: Address; pubkey: Hex; signature: Hex };
-  account: AccountProof;
-}
+} & ({ kind: "account"; account: AccountProof } | { kind: "payout"; payout: Opening });
 
 /** Receipts are JSON with bigints written as "123n", the way the services write their state. */
 export const receiptJson = (r: Receipt) => JSON.stringify(r, (_, x) => (typeof x === "bigint" ? `${x}n` : x), 2);
@@ -63,20 +68,23 @@ export const readReceipt = (text: string) =>
 
 export async function buildReceipt(
   client: PublicClient,
-  args: { rollup: Address; chainId: string; deployBlock: bigint; batch: bigint; proof: AccountProof },
+  args: { rollup: Address; chainId: string; deployBlock: bigint; batch: bigint } & (
+    | { account: AccountProof }
+    | { payout: Opening }
+  ),
 ): Promise<Receipt> {
   const live = (await submittedBatches(client, args.rollup, args.deployBlock)).filter((x) => x.header.index === args.batch).at(-1);
   if (!live) throw new Error(`batch ${args.batch} was never submitted`);
   const sequencer = (await client.readContract({ address: args.rollup, abi: exitGovernorAbi, functionName: "sequencer" })) as Address;
-  return {
-    version: "exitgov-receipt-v1",
+  const base = {
+    version: "exitgov-receipt-v2" as const,
     chainId: args.chainId,
     evmChainId: await client.getChainId(),
     rollup: args.rollup,
     batch: { ...live.header, submitTx: live.txHash, block: live.block },
     sequencer: { address: sequencer.toLowerCase() as Address, pubkey: live.pubkey, signature: live.signature },
-    account: args.proof,
   };
+  return "account" in args ? { ...base, kind: "account", account: args.account } : { ...base, kind: "payout", payout: args.payout };
 }
 
 export interface Check {
@@ -87,9 +95,8 @@ export interface Check {
 }
 
 /**
- * Re-checks a receipt. The ML-DSA-87 signature and the state proof are checked locally; the
- * chain is asked only which key the contract bound and whether the batch is live, unchanged
- * and final.
+ * Re-checks a receipt. The ML-DSA-87 signature and the proof are checked locally; the chain is
+ * asked only which key the contract bound and whether the batch is live, unchanged and final.
  */
 export async function verifyReceipt(client: PublicClient, r: Receipt): Promise<Check[]> {
   const read = (functionName: string, args: unknown[] = []) =>
@@ -121,20 +128,35 @@ export async function verifyReceipt(client: PublicClient, r: Receipt): Promise<C
   let live = false;
   if (BigInt(h.index) < count) {
     const b = (await read("getBatch", [BigInt(h.index)])) as Record<string, Hex>;
-    live = b.prevRoot === h.prevRoot && b.postRoot === h.postRoot && b.transitionsRoot === h.transitionsRoot && b.dataHash === h.dataHash && b.plaintextHash === h.plaintextHash;
+    live =
+      b.postState === stateDigest(headerState(h)) &&
+      b.transitionsRoot === h.transitionsRoot &&
+      b.dataHash === h.dataHash &&
+      b.plaintextHash === h.plaintextHash;
   }
   out.push({ id: "live", name: "the batch is live and unchanged on chain", ok: live, detail: `batch ${h.index}; the chain holds ${count}` });
 
   const final = live && ((await read("isFinal", [BigInt(h.index)])) as boolean);
   out.push({ id: "final", name: "the batch is final", ok: final, detail: final ? "challenge window over" : live ? "still challengeable" : "not live" });
 
-  const a = r.account;
-  const root = stateRootFrom(a.account, accountLeaf(a.account, BigInt(a.balance), BigInt(a.nonce), BigInt(a.exitTotal)), a.siblings);
-  out.push({
-    id: "proof",
-    name: "the account state proves against the post root",
-    ok: root === h.postRoot,
-    detail: `balance ${formatEther(BigInt(a.balance))} QOR, nonce ${a.nonce}, exit total ${formatEther(BigInt(a.exitTotal))} QOR`,
-  });
+  if (r.kind === "account") {
+    const a = r.account;
+    const root = accountsRootFrom(a.account, accountLeaf(a.account, BigInt(a.balance), BigInt(a.nonce)), a.siblings);
+    out.push({
+      id: "proof",
+      name: "the account's state proves against the batch",
+      ok: root === h.accountsRoot,
+      detail: `balance ${formatEther(BigInt(a.balance))} QOR, nonce ${a.nonce}`,
+    });
+  } else {
+    const p = r.payout;
+    const leaf = transitionLeaf(p.index, p.txHash, p.preState, p.postState, p.payTo, BigInt(p.payAmount));
+    out.push({
+      id: "proof",
+      name: "the payout is a transition of the batch",
+      ok: BigInt(p.payAmount) > 0n && p.index < h.txCount && transitionsRootFrom(leaf, p.index, p.proof) === h.transitionsRoot,
+      detail: `${formatEther(BigInt(p.payAmount))} QOR to ${p.payTo}, transition ${p.index}`,
+    });
+  }
   return out;
 }
