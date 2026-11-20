@@ -1,5 +1,5 @@
 #!/usr/bin/env -S npx tsx
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { bytesToHex, hexToString, keccak256 } from "viem";
 import { deployAdjudicator, deployGovernor, read, write } from "./chain.js";
@@ -8,6 +8,9 @@ import type { Deployment } from "./config.js";
 import { alarmText, exitText, resumeText, signText, transferText } from "@exitgov/core";
 import type { AccountProof } from "@exitgov/core";
 import { lyingBatch } from "./drill.js";
+import { buildReceipt, verifyReceipt } from "./receipt.js";
+import type { Receipt } from "./receipt.js";
+import { parse, stringify } from "./rollup.js";
 import { createKey, keyNames, loadActor } from "./keys.js";
 import { runSequencer } from "./sequencer.js";
 import { runWatchtower } from "./watchtower.js";
@@ -42,6 +45,8 @@ const usage = `exitgov <command>
   alarm <watcher> <batch> <reason 1|2|3>   freeze payouts with a signed alarm
   resume                        lift the freeze with both watchers' signatures
   drill <from> <to> <QOR>       staged attack: the real sequencer key signs a batch that mints 3 QOR
+  receipt <name> <batch> <file> write a settlement receipt for an account (proof from the watchtower)
+  verify <file>                 check a receipt: signature, bound key, batch live and final, state proof
 
   SEQUENCER and WATCHTOWER set the service URLs (default http://localhost:8787 and :8788).`;
 
@@ -225,6 +230,23 @@ async function main(argv: string[]) {
       const res = await lyingBatch(d, seq, from, to.evm, toWei(need(args[2], "QOR")), 3n * WEI);
       console.log(`lying batch ${res.index} submitted in block ${res.receipt.blockNumber}: ${res.receipt.transactionHash}`);
       console.log(`honest post root ${res.honestRoot}\nclaimed post root ${res.claimedRoot} (credits the sequencer 3 QOR)`);
+      return;
+    }
+    case "receipt": {
+      const d = loadDeployment();
+      const a = await loadActor(need(args[0], "name"));
+      const b = BigInt(need(args[1], "batch"));
+      const { proof } = (await api(WATCHTOWER, `/proof/${a.evm}?batch=${b}`)) as { proof: AccountProof };
+      const r = await buildReceipt(d, b, proof);
+      writeFileSync(need(args[2], "file"), stringify(r) + "\n");
+      console.log(`receipt for ${a.evm} at batch ${b} written to ${args[2]}`);
+      return;
+    }
+    case "verify": {
+      const r = parse(readFileSync(need(args[0], "file"), "utf8")) as Receipt;
+      const checks = await verifyReceipt(r);
+      for (const c of checks) console.log(`${c.ok ? "PASS" : "FAIL"}  ${c.name}  (${c.detail})`);
+      if (checks.some((c) => !c.ok)) process.exitCode = 1;
       return;
     }
     case "deposit": {
