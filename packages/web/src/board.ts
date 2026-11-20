@@ -1,6 +1,6 @@
 import type { Hex } from "@exitgov/core";
 import { api, client, config, rollup } from "./config.js";
-import { esc, qor, utc } from "./format.js";
+import { esc, qor, utc, who } from "./format.js";
 
 export interface BoardState {
   batchCount: bigint;
@@ -15,40 +15,51 @@ export async function latestFinalBatch(count?: bigint): Promise<bigint> {
   return -1n;
 }
 
-async function pendingNote(newest: bigint, period: bigint, now: number, blockedFrom: bigint): Promise<string> {
+const minutes = (s: number) => (s < 90 ? `${Math.max(1, s)} s` : `${Math.ceil(s / 60)} min`);
+
+/** Why the newest batch is not final yet, and when it will be. */
+async function pending(newest: bigint, attested: bigint, now: number, blockedFrom: bigint): Promise<string> {
   if (newest >= blockedFrom) return `batches from ${blockedFrom} on wait for their data to be revealed`;
-  const left = Number((await rollup.read.getBatch([newest])).submittedAt + period) - now;
-  return `batch ${newest} can be challenged for ${Math.max(1, Math.ceil(left / 60))} more min`;
+  const [b, fast, slow] = await Promise.all([rollup.read.getBatch([newest]), rollup.read.challengePeriod(), rollup.read.slowPeriod()]);
+  if (newest < attested) {
+    return `batch ${newest}, vouched for by ${who(b.attester)}, is final in ${minutes(Number(b.submittedAt + fast) - now)}`;
+  }
+  return `nobody has vouched for batch ${newest} yet, so it waits the long window: final in ${minutes(Number(b.submittedAt + slow) - now)} unless attested`;
 }
 
 export async function renderBoard(el: HTMLElement): Promise<BoardState> {
-  const [escrow, bond, budget, frozenUntil, batchCount, depositCount, claimCount, queueHead, headRoot, period, blockedFrom, block] =
+  const [escrow, bond, budget, frozenUntil, batchCount, attested, inboxLength, inboxEnd, claimCount, queueHead, totals, headState, blockedFrom, hatchOpen, block] =
     await Promise.all([
       rollup.read.escrow(),
       rollup.read.bond(),
       rollup.read.budgetNow(),
       rollup.read.frozenUntil(),
       rollup.read.batchCount(),
-      rollup.read.depositCount(),
+      rollup.read.attestedCount(),
+      rollup.read.inboxLength(),
+      rollup.read.headInboxEnd(),
       rollup.read.claimCount(),
       rollup.read.queueHead(),
-      rollup.read.headRoot(),
-      rollup.read.challengePeriod(),
+      rollup.read.headTotals(),
+      rollup.read.headState(),
       rollup.read.blockedFrom(),
+      rollup.read.hatchOpen(),
       client.getBlock(),
     ]);
   const [available, capacity, refillPerHour] = budget;
+  const [supply, exited] = totals;
   const now = Number(block.timestamp);
   const frozen = Number(frozenUntil) > now;
   const latestFinal = await latestFinalBatch(batchCount);
-  const note = latestFinal < batchCount - 1n ? await pendingNote(batchCount - 1n, period, now, blockedFrom) : "";
+  const note = latestFinal < batchCount - 1n ? await pending(batchCount - 1n, attested, now, blockedFrom) : "";
+  const waiting = inboxLength - inboxEnd;
 
   const watchers = await Promise.all(
     config.watchtowerApis.map(async (url, i) => {
       try {
-        const s = await api<{ verified: string; root: Hex }>(url, "/status");
-        const agrees = s.root === headRoot;
-        return `<li><span class="pill ${agrees ? "ok" : "bad"}">${agrees ? "agrees" : "differs"}</span> watchtower ${i + 1} verified ${esc(s.verified)} batches, root <code>${esc(s.root.slice(0, 14))}…</code></li>`;
+        const s = await api<{ verified: string; state: Hex }>(url, "/status");
+        const agrees = s.state === headState;
+        return `<li><span class="pill ${agrees ? "ok" : "bad"}">${agrees ? "agrees" : "differs"}</span> watchtower ${i + 1} verified ${esc(s.verified)} batches and reached the chain's state <code>${esc(s.state.slice(0, 14))}…</code></li>`;
       } catch {
         return `<li><span class="pill mute">offline</span> watchtower ${i + 1} is not reachable from this page (${esc(url)})</li>`;
       }
@@ -59,16 +70,17 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
   el.innerHTML = `
     <div class="stats">
       <div class="stat"><span>Escrow</span><b>${qor(escrow)}</b><small>QOR the bridge holds for the rollup</small></div>
-      <div class="stat"><span>Sequencer bond</span><b>${qor(bond)}</b><small>lost to whoever proves a batch wrong</small></div>
+      <div class="stat"><span>Books</span><b>${qor(supply)}</b><small>in accounts, plus ${qor(exited)} sent out, equals the ${qor(supply + exited)} deposited. The contract refuses a batch whose books do not balance</small></div>
       <div class="stat"><span>Can leave right now</span><b>${qor(available)}</b>
         <div class="bar"><i style="width:${pct}%"></i></div>
         <small>of ${qor(capacity)} at most, refilling ${qor(refillPerHour)} an hour</small></div>
-      <div class="stat ${frozen ? "alert" : ""}"><span>Payouts</span><b>${frozen ? "Frozen" : "Open"}</b>
-        <small>${frozen ? `by a watcher's signed alarm, until ${utc(Number(frozenUntil))}` : "no watcher alarm in force"}</small></div>
+      <div class="stat ${frozen || hatchOpen ? "alert" : ""}"><span>Payouts</span><b>${hatchOpen ? "Hatch open" : frozen ? "Frozen" : "Open"}</b>
+        <small>${hatchOpen ? "the rollup is closed; every balance leaves through the budget" : frozen ? `by a watcher's signed alarm, until ${utc(Number(frozenUntil))}` : "no watcher alarm in force"}</small></div>
     </div>
     <ul class="facts">
-      <li>${batchCount} live batches; latest final: ${latestFinal >= 0n ? `batch ${latestFinal}` : "none yet"}${note ? `; ${esc(note)}` : ""}</li>
-      <li>${depositCount} deposits; ${claimCount} exit claims, ${queueHead} fully paid</li>
+      <li>${batchCount} live batches, ${attested} vouched for; latest final: ${latestFinal >= 0n ? `batch ${latestFinal}` : "none yet"}${note ? `; ${esc(note)}` : ""}</li>
+      <li>Inbox: ${inboxEnd} of ${inboxLength} deposits and forced exits taken into batches${waiting > 0n ? `, ${waiting} waiting` : ""}. A batch may not leave one waiting long, and if the sequencer stops, anyone can open the escape hatch</li>
+      <li>${claimCount} payouts claimed, ${queueHead} fully paid; sequencer bond ${qor(bond)}</li>
       <li>block ${block.number}, read just now from <code>${esc(config.evmRpc)}</code></li>
     </ul>
     <ul class="facts">${watchers.join("")}</ul>`;

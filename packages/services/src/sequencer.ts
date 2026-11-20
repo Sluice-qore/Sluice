@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
 import { bytesToHex } from "viem";
@@ -19,7 +19,7 @@ import { diana, loadDeployment } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import { txQueue } from "./native.js";
-import { BoundKeys, inboxRange, rebuildFromSaved, registryKemKey, savedBatchFile, sealBatch, stringify } from "./rollup.js";
+import { BoundKeys, inboxRange, parse, rebuildFromSaved, registryKemKey, savedBatchFile, sealBatch, stringify } from "./rollup.js";
 import { Sessions } from "./signin.js";
 
 const QOR = 1_000_000n;
@@ -101,6 +101,16 @@ export async function runSequencer(port: number, intervalMs: number) {
         state = chainCount === 0n ? new RollupState(d.rollup) : snapshots.get(chainCount - 1n)!.clone();
         for (let i = chainCount; snapshots.has(i); i++) snapshots.delete(i);
         pool = [];
+      }
+      // A watcher that could not read a batch demands its data: reveal it, or the batch and the bond are lost.
+      for (let b = (await read(d.rollup, "blockedFrom")) as bigint; b < chainCount; b = (await read(d.rollup, "blockedFrom")) as bigint) {
+        if (!existsSync(savedBatchFile(b))) {
+          log(`batch ${b}'s data is demanded, but this sequencer did not write it`);
+          break;
+        }
+        const saved = parse(readFileSync(savedBatchFile(b), "utf8")) as { salt: Hex; plaintext: Hex };
+        const r = await send(() => write(me, d.rollup, "revealPlaintext", [b, saved.salt, saved.plaintext]));
+        log(`revealed batch ${b} on demand: block ${r.blockNumber}, tx ${r.transactionHash}`);
       }
       // The inbox goes first, as much as fits. Leaving an entry waiting past inclusionDelay
       // would make the contract refuse the batch.

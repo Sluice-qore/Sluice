@@ -40,13 +40,14 @@ export function utc(unixSeconds: number): string {
 
 export const FRAUD: Record<number, string> = {
   1: "an invalid transaction",
-  2: "a wrong post root",
+  2: "a wrong state: an account balance or a total",
   3: "a bad first transition",
   4: "a bad last transition",
   5: "a broken chain of transitions",
   6: "an empty transition",
   7: "data that does not match",
   8: "data that was never revealed",
+  9: "a payout sent to the wrong address",
 };
 
 export const ALARM: Record<number, string> = { 1: "invariant broken", 2: "data unavailable", 3: "manual" };

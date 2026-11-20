@@ -1,12 +1,12 @@
 import { classifyEvmWindowRejection, toEvmAddress } from "@qorechain/evm/window";
 import { bytesToHex, createWalletClient, custom, isAddress, parseEther } from "viem";
 import type { EIP1193Provider } from "viem";
-import { exitGovernorAbi, exitText, transferText } from "@exitgov/core";
-import type { AccountProof, Address, Hex } from "@exitgov/core";
-import { latestFinalBatch } from "./board.js";
+import { exitGovernorAbi, exitText, signinText, transferText } from "@exitgov/core";
+import type { Address, Hex } from "@exitgov/core";
 import { api, chain, client, config, rollup } from "./config.js";
 import { syncEvents } from "./events.js";
-import { esc, qor } from "./format.js";
+import { esc, qor, short } from "./format.js";
+import { checkAccount } from "./receipt.js";
 
 // QoreX signs "qorechain-msg-v1|<chain id>|" + data with the account's registered ML-DSA-87 key
 // (signArbitrary, QoreSign message signing v1). The contract checks exactly those bytes.
@@ -28,11 +28,20 @@ declare global {
 interface RollupAccount {
   balance: string;
   nonce: string;
-  exitTotal: string;
+}
+
+interface MyPayout {
+  batch: string;
+  index: number;
+  to: Address;
+  amount: string;
+  final: boolean;
 }
 
 let me: { bech32: string; evm: Address } | null = null;
-// While a claim or bind is in flight, a refresh would bring its button back.
+/** Session tokens by service URL, from one signed sign-in text (SPEC section 17). */
+const tokens = new Map<string, string>();
+// While a bind is in flight, a refresh would bring its button back.
 let acting = false;
 
 function qorex(): QorexNative {
@@ -54,96 +63,99 @@ function pqSignature(sig: unknown): Hex {
   return bytesToHex(Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)));
 }
 
+const sign = async (text: string) => pqSignature(await qorex().signArbitrary(config.chainId, me!.bech32, text));
+
+/** Connects QoreX and signs in to every service with one signature, for eight hours. */
 export async function connect(el: HTMLElement) {
   const q = qorex();
   await q.enable(config.chainId);
   const { bech32Address } = await q.getKey(config.chainId);
   me = { bech32: bech32Address, evm: toEvmAddress(bech32Address) };
+  const expires = BigInt(Math.floor(Date.now() / 1000) + 8 * 3600);
+  const signature = await sign(signinText(config.rollup, me.evm, expires));
+  for (const url of [config.sequencerApi, ...config.watchtowerApis]) {
+    try {
+      const { token } = await api<{ token: string }>(url, "/session", { account: me.evm, expires: expires.toString(), signature });
+      tokens.set(url, token);
+    } catch {
+      // that service is down or refused; the panel says which data is missing
+    }
+  }
   await refresh(el);
 }
 
-/** The account's exit total in a verified batch, from the first watchtower that answers. */
-async function exitTotalAt(a: Address, batch: bigint): Promise<bigint | null> {
+async function sequencerAccount(): Promise<RollupAccount | null> {
+  const token = tokens.get(config.sequencerApi);
+  if (!token) return null;
+  return (await api<{ pending: RollupAccount }>(config.sequencerApi, `/account/${account()}`, undefined, token).catch(() => null))?.pending ?? null;
+}
+
+async function watchtowerAccount(): Promise<{ url: string; account: RollupAccount; payouts: MyPayout[] } | null> {
   for (const url of config.watchtowerApis) {
-    try {
-      return BigInt((await api<{ proof: AccountProof }>(url, `/proof/${a}?batch=${batch}`)).proof.exitTotal);
-    } catch {
-      // ask the next watchtower
-    }
+    const token = tokens.get(url);
+    if (!token) continue;
+    const res = await api<{ account: RollupAccount; payouts: MyPayout[] }>(url, `/account/${account()}`, undefined, token).catch(() => null);
+    if (res) return { url, ...res };
   }
   return null;
 }
 
-async function claimsOf(a: Address) {
-  const claims = new Map<bigint, { amount: bigint; paid: bigint; vetoed: boolean }>();
+/** How much of each claimed payout the budget has paid so far. */
+async function paidSoFar(): Promise<Map<string, { amount: bigint; paid: bigint }>> {
+  const claimIds = new Map<bigint, string>();
+  const out = new Map<string, { amount: bigint; paid: bigint }>();
   for (const ev of await syncEvents()) {
-    switch (ev.eventName) {
-      case "ExitQueued":
-        if (ev.args.account.toLowerCase() === a) claims.set(ev.args.claimId, { amount: ev.args.amount, paid: 0n, vetoed: false });
-        break;
-      case "ExitPaid": {
-        const c = claims.get(ev.args.claimId);
-        if (c) c.paid += ev.args.amount;
-        break;
-      }
-      case "ClaimVetoed": {
-        const c = claims.get(ev.args.claimId);
-        if (c) c.vetoed = true;
-        break;
-      }
+    if (ev.eventName === "ExitClaimed") claimIds.set(ev.args.claimId, `${ev.args.batchIndex}:${ev.args.position}`);
+    if (ev.eventName === "ExitPaid") {
+      const key = claimIds.get(ev.args.claimId);
+      if (!key) continue;
+      const p = out.get(key) ?? { amount: ev.args.amount + ev.args.remaining, paid: 0n };
+      p.paid += ev.args.amount;
+      out.set(key, p);
     }
   }
-  return claims;
+  return out;
 }
 
 export async function refresh(el: HTMLElement) {
   if (!me || acting) return;
   const a = me.evm;
-  const [keyHash, claimed, queueHead, [, , refillPerHour], latestFinal, claims, view] = await Promise.all([
-    rollup.read.keyHash([a]),
-    rollup.read.claimedTotal([a]),
-    rollup.read.queueHead(),
-    rollup.read.budgetNow(),
-    latestFinalBatch(),
-    claimsOf(a),
-    api<{ pending: RollupAccount }>(config.sequencerApi, `/account/${a}`).catch(() => null),
-  ]);
+  const [keyHash, pending, verified, paid] = await Promise.all([rollup.read.keyHash([a]), sequencerAccount(), watchtowerAccount(), paidSoFar()]);
   const bound = BigInt(keyHash) !== 0n;
-  const finalExits = latestFinal >= 0n ? await exitTotalAt(a, latestFinal) : 0n;
 
   const lines = [
     `<li><span class="pill ${bound ? "ok" : "warn"}">${bound ? "key bound" : "key not bound"}</span>
       ${bound ? "the contract holds the hash of this account's ML-DSA-87 key" : `the contract has not taken this account's key yet. <button type="button" id="bind">Bind my key</button>`}</li>`,
   ];
-  if (view) {
-    const exited = BigInt(view.pending.exitTotal);
-    lines.push(`<li>In the rollup: ${qor(BigInt(view.pending.balance))} to spend, next nonce ${esc(view.pending.nonce)}; ${qor(exited)} sent to exit so far</li>`);
-    if (finalExits !== null && exited > finalExits) lines.push(`<li>${qor(exited - finalExits)} of that waits for its batch to become final</li>`);
+  if (pending) {
+    lines.push(`<li>In the rollup: ${qor(BigInt(pending.balance))} to spend, next nonce ${esc(pending.nonce)}</li>`);
   } else {
-    lines.push(`<li>The sequencer at ${esc(config.sequencerApi)} is not reachable from this page, so balances are unknown.</li>`);
+    lines.push(`<li>The sequencer at ${esc(config.sequencerApi)} is not answering this page. If it ignores you, force your exit on chain below.</li>`);
   }
-  if (finalExits === null) {
-    lines.push("<li>No watchtower is reachable, so the page cannot tell what is final.</li>");
-  } else if (finalExits > claimed) {
-    lines.push(`<li><b>${qor(finalExits - claimed)} is final and not yet claimed.</b> <button type="button" id="claim">Claim it</button></li>`);
-  }
-  for (const [id, c] of claims) {
-    const state = c.vetoed
-      ? "dropped by every watcher's signature"
-      : c.paid === c.amount
-        ? "paid in full to this account on QoreChain"
-        : id === queueHead
-          ? `${qor(c.paid)} paid so far; first in the queue`
-          : `${qor(c.paid)} paid so far; ${id - queueHead} ${id - queueHead === 1n ? "claim" : "claims"} ahead`;
-    lines.push(`<li>Claim ${id}: ${qor(c.amount)}, ${state}</li>`);
-  }
-  if ([...claims.values()].some((c) => !c.vetoed && c.paid < c.amount)) {
-    lines.push(`<li class="note">The exit budget releases ${qor(refillPerHour)} an hour, and the watchtowers pay the queue every few minutes.</li>`);
+  if (verified) {
+    lines.push(`<li>A watchtower's verified copy holds ${qor(BigInt(verified.account.balance))} for you. <button type="button" id="my-receipt">Check my settled balance</button></li>`);
+    for (const p of verified.payouts) {
+      const status = paid.get(`${p.batch}:${p.index}`);
+      const state = !p.final
+        ? "waiting for its batch to be final"
+        : !status
+          ? "final; a watchtower claims it shortly"
+          : status.paid === status.amount
+            ? "paid in full"
+            : `claimed; ${qor(status.paid)} paid so far, from the exit budget`;
+      lines.push(`<li>Your exit of ${qor(BigInt(p.amount))} to <code>${esc(short(p.to))}</code> (batch ${esc(p.batch)}): ${state}</li>`);
+    }
+  } else {
+    lines.push("<li>No watchtower is answering this page, so your exits cannot be listed.</li>");
   }
 
-  el.innerHTML = `<p>Connected: <code>${esc(me.bech32)}</code> (<code>${esc(a)}</code>)</p><ul class="facts">${lines.join("")}</ul>`;
+  el.innerHTML = `<p>Connected and signed in: <code>${esc(me.bech32)}</code> (<code>${esc(a)}</code>)</p><ul class="facts">${lines.join("")}</ul><div id="my-receipt-out"></div>`;
   el.querySelector("#bind")?.addEventListener("click", () => act(el, () => api(config.sequencerApi, "/bind", { account: a })));
-  el.querySelector("#claim")?.addEventListener("click", () => act(el, claim));
+  el.querySelector("#my-receipt")?.addEventListener("click", () =>
+    checkAccount(el.querySelector<HTMLElement>("#my-receipt-out")!, a, tokens.get(verified!.url)!, verified!.url, false).catch((e: Error) => {
+      el.querySelector("#my-receipt-out")!.innerHTML = `<p class="bad">${esc(e.message)}</p>`;
+    }),
+  );
 }
 
 async function act(el: HTMLElement, fn: () => Promise<unknown>) {
@@ -160,40 +172,52 @@ async function act(el: HTMLElement, fn: () => Promise<unknown>) {
   await refresh(el);
 }
 
-/** Asks a watchtower to claim this account's final exits; the payout can only go to the account. */
-async function claim() {
-  const a = account();
-  for (const url of config.watchtowerApis) {
-    try {
-      return await api(url, "/claim", { account: a });
-    } catch (e) {
-      if (!(e instanceof TypeError)) throw e;
-    }
-  }
-  throw new Error("No watchtower is reachable from this page. claimExit is open to anyone, so the exit can also be claimed from any EVM wallet.");
+function amountOf(qorText: string, minimum: bigint): bigint {
+  const amount = parseEther(qorText);
+  if (amount < minimum || amount % 10n ** 12n !== 0n) throw new Error(`The amount must be at least ${qor(minimum)}, in whole uqor (at most 6 decimals).`);
+  return amount;
+}
+
+function destination(raw: string): Address {
+  const to = raw.trim().toLowerCase();
+  if (!isAddress(to)) throw new Error("The destination must be a 0x address.");
+  return to as Address;
 }
 
 /** Builds the exact text, has QoreX sign it, and sends it to the sequencer. */
 export async function send(kind: "transfer" | "exit", toRaw: string, amountQor: string, out: HTMLElement) {
   const from = account();
-  const amount = parseEther(amountQor);
-  if (amount <= 0n || amount % 10n ** 12n !== 0n) throw new Error("The amount must be positive, in whole uqor (at most 6 decimals).");
-  const to = toRaw.trim().toLowerCase();
-  if (kind === "transfer" && !isAddress(to)) throw new Error("The recipient must be a 0x address.");
-  const { pending } = await api<{ pending: RollupAccount }>(config.sequencerApi, `/account/${from}`);
+  const to = kind === "exit" && !toRaw.trim() ? from : destination(toRaw);
+  const amount = amountOf(amountQor, kind === "exit" ? await rollup.read.minExit() : 10n ** 12n);
+  const pending = await sequencerAccount();
+  if (!pending) throw new Error("The sequencer is not answering. To leave anyway, force your exit on chain.");
   const nonce = BigInt(pending.nonce);
-  const text = kind === "transfer" ? transferText(config.rollup, from, to as Address, amount, nonce) : exitText(config.rollup, from, amount, nonce);
+  const text = (kind === "transfer" ? transferText : exitText)(config.rollup, from, to, amount, nonce);
   out.innerHTML = `<p>QoreX shows you this text to sign with your ML-DSA-87 key:</p><pre>${esc(text)}</pre>`;
-  const signature = pqSignature(await qorex().signArbitrary(config.chainId, me!.bech32, text));
-  await api(config.sequencerApi, "/tx", {
-    kind,
-    from,
-    to: kind === "transfer" ? to : undefined,
-    amount: amount.toString(),
-    nonce: nonce.toString(),
-    signature,
-  });
+  const signature = await sign(text);
+  await api(config.sequencerApi, "/tx", { kind, from, to, amount: amount.toString(), nonce: nonce.toString(), signature });
   out.insertAdjacentHTML("beforeend", `<p class="ok">Signed, and accepted by the sequencer for its next batch.</p>`);
+}
+
+/**
+ * Signs an exit and has a watchtower queue it on chain, past the sequencer. The nonce comes from
+ * the watchtower's verified copy, since the sequencer may be the problem.
+ */
+export async function force(toRaw: string, amountQor: string, out: HTMLElement) {
+  const from = account();
+  const to = toRaw.trim() ? destination(toRaw) : from;
+  const amount = amountOf(amountQor, await rollup.read.minExit());
+  const verified = await watchtowerAccount();
+  if (!verified) throw new Error("No watchtower is answering this page, so the exit cannot be relayed.");
+  const nonce = BigInt(verified.account.nonce);
+  const text = exitText(config.rollup, from, to, amount, nonce);
+  out.innerHTML = `<p>QoreX shows you this text to sign. A watchtower then queues it on chain, where the contract checks your signature:</p><pre>${esc(text)}</pre>`;
+  const signature = await sign(text);
+  const res = await api<{ inboxIndex: string; tx: Hex }>(verified.url, "/force", { account: from, to, amount: amount.toString(), nonce: nonce.toString(), signature });
+  out.insertAdjacentHTML(
+    "beforeend",
+    `<p class="ok">Queued on chain as inbox entry ${esc(res.inboxIndex)} (<code>${esc(res.tx)}</code>). The sequencer's next batches must take it; if it stops instead, the escape hatch opens.</p>`,
+  );
 }
 
 const WINDOW_HELP: Record<string, string> = {
@@ -210,9 +234,7 @@ export async function deposit(amountQor: string, out: HTMLElement) {
   const a = account();
   const provider = window.ethereum;
   if (!provider) throw new Error("No EVM wallet found in this browser. A deposit is an EVM transaction, so it needs one that holds this account, such as MetaMask.");
-  const value = parseEther(amountQor);
-  const min = await rollup.read.minDeposit();
-  if (value < min || value % 10n ** 12n !== 0n) throw new Error(`Deposit at least ${qor(min)}, in whole uqor (at most 6 decimals).`);
+  const value = amountOf(amountQor, await rollup.read.minDeposit());
   const wallet = createWalletClient({ chain, transport: custom(provider) });
   const [from] = await wallet.requestAddresses();
   if (from?.toLowerCase() !== a) throw new Error(`The EVM wallet is on ${from}, but QoreX is on ${a}. Switch the EVM wallet to the same account: a deposit credits whoever sends it.`);

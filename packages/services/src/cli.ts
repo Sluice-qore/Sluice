@@ -90,6 +90,7 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   refund <inbox index>            queue the refund of a deposit no batch consumed
   drill mint <from> <to> <QOR>    the real sequencer key signs a transfer batch that also credits it 3 QOR
   drill redirect <from> <to> <QOR>  the real sequencer key signs an exit whose payout goes to itself
+  drill books <from> <to> <QOR>   the mint, with totals that do not balance: the contract refuses it unsent
   receipt <name> <batch> <file>   write an account receipt (balance and nonce in a batch)
   payout-receipt <batch> <index> <file>  write a payout receipt
   verify <file>                   check a receipt against the chain
@@ -317,8 +318,8 @@ async function main(argv: string[]) {
     }
     case "drill": {
       const d = loadDeployment();
-      const kind = need(args[0], "mint|redirect");
-      if (kind !== "mint" && kind !== "redirect") throw new Error(`no drill named ${kind}\n\n${usage}`);
+      const kind = need(args[0], "mint|redirect|books");
+      if (kind !== "mint" && kind !== "redirect" && kind !== "books") throw new Error(`no drill named ${kind}\n\n${usage}`);
       const [seq, from] = await Promise.all([loadActor("sequencer"), loadActor(need(args[1], "from"))]);
       const res = await lyingBatch(d, seq, from, kind, await address(need(args[2], "to")), toWei(need(args[3], "QOR")));
       console.log(`lying batch ${res.index} submitted in block ${res.receipt.blockNumber}: ${res.receipt.transactionHash}`);

@@ -10,12 +10,21 @@ function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: 
     case "KeyBound":
       return { text: `${esc(who(ev.args.account))}'s ML-DSA-87 key bound: the contract now holds its hash, ${esc(ev.args.keyHash.slice(0, 12))}…` };
     case "DepositQueued":
-      return { text: `Deposit of ${qor(ev.args.amount)} from ${esc(who(ev.args.account))}` };
+      return { text: `Deposit of ${qor(ev.args.amount)} from ${esc(who(ev.args.account))}, inbox entry ${ev.args.inboxIndex}` };
+    case "ForcedExitQueued":
+      return {
+        tone: "warn",
+        text: `Forced exit queued on chain, past the sequencer: ${esc(who(ev.args.account))}'s signed exit of ${qor(ev.args.amount)}, inbox entry ${ev.args.inboxIndex}. The next batches must take it`,
+      };
     case "BondPosted":
       return { text: `${esc(who(ev.args.from))} bonded ${qor(ev.args.amount)}; the bond is now ${qor(ev.args.bond)}` };
     case "BatchSubmitted":
       submittedAt.set(ev.args.index, ev.blockNumber);
-      return { text: `Batch ${ev.args.index} submitted with ${plural(ev.args.txCount, "transition")}, signed by the sequencer's ML-DSA-87 key` };
+      return {
+        text: `Batch ${ev.args.index}: ${plural(ev.args.txCount, "transition")}, signed by the sequencer's ML-DSA-87 key. Books: ${qor(ev.args.supply)} in accounts + ${qor(ev.args.exited)} sent out`,
+      };
+    case "BatchAttested":
+      return { tone: "ok", text: `${esc(who(ev.args.signer))} opened and replayed batch ${ev.args.index} and vouched for it with an ML-DSA-87 signature` };
     case "BatchRejected": {
       const from = submittedAt.get(ev.args.index);
       const caught = from === undefined ? "" : ` ${plural(ev.blockNumber - from, "block")} after it landed`;
@@ -25,33 +34,37 @@ function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: 
       };
     }
     case "AlarmRaised":
-      return {
-        tone: "warn",
-        text: `${esc(who(ev.args.watcher))} froze payouts (${ALARM[ev.args.reason] ?? ev.args.reason}) until ${utc(Number(ev.args.frozenUntil))}`,
-      };
+      return { tone: "warn", text: `${esc(who(ev.args.watcher))} froze payouts (${ALARM[ev.args.reason] ?? ev.args.reason}) until ${utc(Number(ev.args.frozenUntil))}` };
     case "Resumed":
       return { tone: "ok", text: `Payouts resumed with every watcher's signature (freeze ${ev.args.freezeCount})` };
     case "RevealDemanded":
       return { tone: "warn", text: `Reveal demanded for batch ${ev.args.index} by ${utc(Number(ev.args.deadline))}` };
     case "PlaintextRevealed":
       return { text: `Batch ${ev.args.index}'s data revealed` };
-    case "ExitQueued":
-      return { text: `Exit claim ${ev.args.claimId}: ${qor(ev.args.amount)} for ${esc(who(ev.args.account))}, proven against batch ${ev.args.batchIndex}` };
+    case "PayoutQueued":
+      return { text: `Payout ${ev.args.claimId} queued: ${qor(ev.args.amount)} to ${esc(who(ev.args.to))}` };
+    case "ExitClaimed":
+      return { text: `Payout ${ev.args.claimId} is transition ${ev.args.position} of final batch ${ev.args.batchIndex}. The claim shows where the QOR goes, not who sent it` };
     case "ExitPaid": {
       const rest = ev.args.remaining > 0n ? `; ${qor(ev.args.remaining)} still to pay` : "";
       const credited = ev.args.credited ? " (credited: the transfer was refused)" : "";
-      return { tone: "ok", text: `Paid ${qor(ev.args.amount)} to ${esc(who(ev.args.account))} for claim ${ev.args.claimId}${rest}${credited}` };
+      return { tone: "ok", text: `Paid ${qor(ev.args.amount)} to ${esc(who(ev.args.to))} for payout ${ev.args.claimId}${rest}${credited}` };
     }
     case "ClaimVetoed":
-      return { tone: "warn", text: `Claim ${ev.args.claimId} dropped by every watcher's signature (${qor(ev.args.dropped)})` };
+      return { tone: "warn", text: `Payout ${ev.args.claimId} dropped by every watcher's signature (${qor(ev.args.dropped)})` };
     case "OwedWithdrawn":
       return { tone: "ok", text: `${esc(who(ev.args.account))} withdrew ${qor(ev.args.amount)} owed to it` };
+    case "HatchOpened":
+      return { tone: "bad", text: `Escape hatch opened: an inbox entry waited too long. The rollup is closed at batch ${ev.args.batches - 1n}, and every balance can now leave` };
+    case "HatchExitQueued":
+      return { tone: "ok", text: `Hatch exit queued for ${esc(who(ev.args.account))} as payout ${ev.args.claimId}` };
+    case "DepositRefunded":
+      return { tone: "ok", text: `Deposit ${ev.args.inboxIndex}, which no batch took, refunded as payout ${ev.args.claimId}` };
     default:
       return null;
   }
 }
 
-/** Every event, newest first. Only the newest `timed` get a time, which costs a block read each. */
 export async function renderTimeline(el: HTMLElement, timed = 40) {
   const submittedAt = new Map<bigint, bigint>();
   const items = (await syncEvents())

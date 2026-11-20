@@ -1,23 +1,43 @@
-import type { Address } from "@exitgov/core";
 import { renderBoard } from "./board.js";
-import { config } from "./config.js";
+import { config, deploymentName, rollup } from "./config.js";
+import { syncEvents } from "./events.js";
 import { esc } from "./format.js";
-import { checkFile, checkFromChain, download } from "./receipt.js";
+import { checkFile, checkPayout, download } from "./receipt.js";
 import { renderTimeline } from "./timeline.js";
-import { connect, deposit, refresh, send } from "./wallet.js";
+import { connect, deposit, force, refresh, send } from "./wallet.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => $<HTMLInputElement>(id);
 const fail = (el: HTMLElement, e: unknown) => (el.innerHTML = `<p class="bad">${esc((e as Error).message ?? e)}</p>`);
 
 $("rollup").textContent = config.rollup;
+$("deployment").textContent = deploymentName;
+$("switch").innerHTML = config.deployments
+  .filter((d) => d !== deploymentName)
+  .map((d) => `<a href="?deployment=${esc(d)}">See ${esc(d)}</a>`)
+  .join(" · ");
+const span = (s: bigint) => (s % 3600n === 0n ? `${s / 3600n} hour${s === 3600n ? "" : "s"}` : `${s / 60n} minutes`);
+Promise.all([rollup.read.challengePeriod(), rollup.read.slowPeriod()]).then(([fast, slow]) => {
+  $("fast").textContent = span(fast);
+  $("slow").textContent = span(slow);
+});
+if (deploymentName === "diana-drill") {
+  $("timeline-note").textContent =
+    "Every event the contract has emitted, newest first. This deployment runs every clock in minutes, for drills: the sequencer's real key signs batches that lie, and the watchers have to catch them.";
+}
+
+/** Prefills the receipt form with the newest claimed payout. */
+async function prefill() {
+  if (input("r-batch").value) return;
+  const claimed = (await syncEvents()).filter((ev) => ev.eventName === "ExitClaimed").pop();
+  if (claimed?.eventName !== "ExitClaimed") return;
+  input("r-batch").value = String(claimed.args.batchIndex);
+  input("r-index").value = String(claimed.args.position);
+}
 
 async function loadBoard() {
   try {
-    const board = await renderBoard($("board"));
-    if (!input("r-batch").value && board.batchCount > 0n) {
-      input("r-batch").value = String(board.latestFinal >= 0n ? board.latestFinal : board.batchCount - 1n);
-    }
+    await renderBoard($("board"));
   } catch (e) {
     fail($("board"), e);
   }
@@ -25,6 +45,7 @@ async function loadBoard() {
 async function loadTimeline() {
   try {
     await renderTimeline($("timeline"));
+    await prefill();
   } catch (e) {
     fail($("timeline"), e);
   }
@@ -33,10 +54,8 @@ async function loadTimeline() {
 $("receipt-form").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   try {
-    const account = input("r-account").value.trim().toLowerCase() as Address;
-    if (await checkFromChain($("receipt"), account, BigInt(input("r-batch").value), input("r-tamper").checked)) {
-      $<HTMLButtonElement>("r-download").disabled = false;
-    }
+    const ok = await checkPayout($("receipt"), BigInt(input("r-batch").value), Number(input("r-index").value), input("r-tamper").checked);
+    $<HTMLButtonElement>("r-download").disabled = !ok;
   } catch (e) {
     fail($("receipt"), e);
   }
@@ -77,7 +96,8 @@ const action = (form: string, fn: (out: HTMLElement) => Promise<void>) =>
   });
 action("deposit-form", (out) => deposit(input("d-amount").value, out));
 action("send-form", (out) => send("transfer", input("s-to").value, input("s-amount").value, out));
-action("exit-form", (out) => send("exit", "", input("e-amount").value, out));
+action("exit-form", (out) => send("exit", input("e-to").value, input("e-amount").value, out));
+action("force-form", (out) => force(input("f-to").value, input("f-amount").value, out));
 
 loadBoard();
 loadTimeline();

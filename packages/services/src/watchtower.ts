@@ -161,6 +161,9 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     if (v.kind === "unavailable") return alarm(b, REASON_DATA_UNAVAILABLE, v.reason);
     log(`batch ${b} is wrong: ${v.reason}`);
     if (await read(d.rollup, "isFinal", [b])) return alarm(b, REASON_INVARIANT, `final batch is wrong: ${v.reason}`);
+    // Watchers after the first wait their turn, so two do not send the same proof and one revert.
+    await stagger(STAGGER_MS / 2);
+    if (!(await stillLive(header))) return log(`batch ${b} was rejected on another watcher's proof`);
     const r = await send(() => challenge(me, d.rollup, b, v));
     const [submitted, caught] = await Promise.all([publicClient.getBlock({ blockNumber: block }), publicClient.getBlock({ blockNumber: r.blockNumber })]);
     log(`challenged batch ${b}: block ${r.blockNumber}, ${r.blockNumber - block} blocks and ${caught.timestamp - submitted.timestamp} s after it landed, tx ${r.transactionHash}`);
