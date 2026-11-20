@@ -15,7 +15,7 @@ const signature = ml_dsa87.sign(message, secretKey);
 if (!ml_dsa87.verify(signature, message, publicKey)) throw new Error("local verify failed");
 
 const flipped = signature.slice();
-flipped[100] ^= 0x01;
+flipped[100] = flipped[100]! ^ 0x01;
 const random = crypto.getRandomValues(new Uint8Array(4627));
 const highHint = signature.slice();
 highHint.fill(0xff, signature.length - 91); // corrupt the hint section encoding
