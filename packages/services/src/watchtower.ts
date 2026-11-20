@@ -50,6 +50,12 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     log(`ALARM reason ${reason} on batch ${b} (${why}): block ${r.blockNumber}, tx ${r.transactionHash}`);
   };
 
+  const stillLive = async (h: BatchHeader) => {
+    if (h.index >= ((await read(d.rollup, "batchCount")) as bigint)) return false;
+    const onChain = (await read(d.rollup, "getBatch", [h.index])) as { dataHash: Hex };
+    return onChain.dataHash === h.dataHash;
+  };
+
   const verify = async (header: BatchHeader, salt: Hex, plaintext: Hex, block: bigint) => {
     const b = header.index;
     const deposits = new Map<bigint, { to: Address; amount: bigint }>();
@@ -63,6 +69,8 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       log(`batch ${b} verified: ${header.txCount} transitions, root ${state.root()}`);
       return;
     }
+    // When catching up on history, the batch may already be gone; its BatchRejected event follows.
+    if (!(await stillLive(header))) return log(`batch ${b} is no longer live; waiting for its rejection`);
     if (v.kind === "unavailable") return alarm(b, REASON_DATA_UNAVAILABLE, v.reason);
     log(`batch ${b} is wrong: ${v.reason}`);
     if (await read(d.rollup, "isFinal", [b])) return alarm(b, REASON_INVARIANT, `final batch is wrong: ${v.reason}`);
