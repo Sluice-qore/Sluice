@@ -66,7 +66,8 @@ The safety of anything beyond the exit budget rests on **at least one honest wat
 | The new sequencer vouches for its own batches, to shorten their window | Refused: nobody attests a batch it signed. **Measured:** `test_attest_nobodyVouchesForTheirOwnBatch`; watcher-2, not watcher-1, vouched for watcher-1's batches (row 71) |
 | A replaced sequencer keeps signing batches | Refused: only the active operator's key is accepted. **Measured:** `test_takeover_aSilentSequencerIsReplaced` |
 | An operator withdraws its bond to escape a fraud proof or a promise | Locked until it has been replaced for `slowPeriod`, every batch it signed is final, and no claim on its promises is open. **Measured:** refused, then paid 15 minutes after replacement on the drill deployment (row 75); `test_withdraw_*` |
-| Every operator stops | Nobody can take over, and the escape hatch opens once an inbox entry has waited `hatchDelay`, which is longer than `takeoverDelay`. **Measured:** the hatch in rows 49, 50 and 55 |
+| Every operator stops | Nobody can take over, and the escape hatch opens once an inbox entry has waited `hatchDelay`, which is longer than `takeoverDelay`. Each hatch exit needs a proof built from the whole state, which only a reader of the sealed data can build: an operator or the auditor, whether or not its services still run. **Measured:** the hatch in rows 49, 50 and 55, with proofs from the watchtowers |
+| Every operator and the auditor are gone for good, keys and data included | **Not handled.** Anyone can open the hatch, but nobody can build an exit proof, so the balances stay in the contract. The sealed ledger costs this: exits after a total loss depend on one of four key holders, all of them the team today |
 
 ### On deposits and privacy
 
@@ -129,6 +130,7 @@ This is arithmetic on the deployed parameters. Only the reaction times are measu
 
 ## What this does not prove
 
+- **That someone will be left to build exit proofs.** The escape hatch needs one reader of the sealed state: any operator, or the auditor.
 - **That watchers will be online.** Both are run by the team, and so are the standby sequencers. A watcher must be a recipient of the sealed data, so watching is not open to anyone without a key, and the operator set is fixed at deployment.
 - **That the parameters are right for real value.** The bonds are 5 QOR, and the 2% / 20%-per-hour budget, the 10 QOR floor, the 6-hour freeze, the one-day policy delay and the 30-minute takeover delay are set to show the mechanism on testnet.
 - **That the code is correct beyond its tests.** It has not been audited.

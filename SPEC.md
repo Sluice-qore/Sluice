@@ -394,7 +394,7 @@ The court counts each operator's open claims; an operator cannot withdraw its bo
 
 From then on, `submitBatch`, `deposit`, `forceTx` and `attest` revert. The state of the newest live batch is the hatch state (`GENESIS` if there is none).
 
-- `hatchExit(proof)` queues the account's whole balance in the hatch state, paid to the account itself, once per account. Anyone may call it. The account's policy does not apply: the money goes only to the account's own address.
+- `hatchExit(proof)` queues the account's whole balance in the hatch state, paid to the account itself, once per account. Anyone may call it. The account's policy does not apply: the money goes only to the account's own address. The proof is an account proof against the hatch state, which takes the whole state to build, so it comes from a reader of the sealed data: an operator or the auditor.
 - `refundDeposit(k)` queues the amount of DEPOSIT entry `k` to its depositor, if no batch consumed it. Anyone may call it.
 - Payouts from final batches stay claimable.
 
@@ -504,5 +504,6 @@ The signature must verify under the account's registered ML-DSA-87 key, and `exp
 - Hiding payments from the sequencer, the watchers and the auditor. That needs zero-knowledge proofs, and the practical one on this chain, Groth16, is not post-quantum.
 - Replacing an account's key, and delegate keys with their own caps.
 - Adding or removing operators. The set is fixed at deployment.
+- Exits when every reader of the sealed state is gone. A hatch exit needs a proof that takes the whole state to build.
 - Detecting a stopped sequencer without an inbox entry. Operators probe it off chain, and a probe costs a transaction.
 - Mainnet. The precompiles are inactive there.
