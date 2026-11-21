@@ -14,9 +14,12 @@ Contracts:
 | Version 1 | 1 to 31 | `0x88be752256e55141d13d07b046f26b15b7febdf6` | `0x799af5a2cf32797e5a4da69f65919f95cc11ebba` |
 | Version 2, drill | 32 to 50, 55 | `0x2a668c9d703654327ab9b20e99c16188c989d06b` | `0x33decd319c48ee8546c730439e0c4bb5687179f8` |
 | Version 2, main | 51 to 54 | `0x0a58b30e71704d427ed06e7a6b9da112299dcad7` | `0x20f2b6be153fdcfc28eac631483e8a98759b06ee` |
-| Version 3, drill | 56 on | `0x1a6eb0285cce917be35843714138358acf64579a` | `0x278382035ac1d0e677f0264d7b6b90a5edeaba5d` |
+| Version 3, drill | 56 to 64 | `0x1a6eb0285cce917be35843714138358acf64579a` | `0x278382035ac1d0e677f0264d7b6b90a5edeaba5d` |
+| Version 3, main | 65, 66 | `0xd9535b1bfef4988fadc68475f236bf14b144eebd` | `0xc5681f31a2aa364a18bc07df59010928bd46baa8` |
+| Version 4, drill | 69 to 75 | `0x101b0ce9d728c7430225e2cfc78de50343e0f85d` | `0x4a0a41a9436db43ff4170736d0ac4da6a7d3f7db` |
+| Version 4, main | 76 | `0x3d68293cb652af5c9de490a0e514e0b0b2adf752` | `0x62cb2d944c47c40e9d7762eb7eb830076aafcf08` |
 
-The version 3 drill deployment's promise court is `0x9fb219b2f8172ece2fe853c705de798788910517`.
+The promise courts: version 3 drill `0x9fb219b2f8172ece2fe853c705de798788910517`, version 3 main `0x3764b6d4371e6bee746e031e6f4e1cd8e19dd0a1`, version 4 drill `0x891a5bd789887b02d008cc5656504958a0e3b7ef`, version 4 main `0xba6fb611aebd0da4911952b11ea902cef5ca8dfd`.
 
 The drill deployment is version 2 with every clock in minutes (`deployments/diana-drill.json`): a 5-minute challenge window for an attested batch, 15 minutes for one nobody attested, a 10-minute freeze, and a hatch after 10 minutes.
 
@@ -126,3 +129,43 @@ Version 3's clocks on the drill deployment (`deployments/diana-v3-drill.json`): 
 | 62 | **Drill "cap".** After a 0.1 QOR top-up, the real sequencer key signs a batch where alice pays 0.25 QOR, which her cap allows only an hour later, stamped with the time now. watcher-1 proves it wrong 6 blocks (9 s) after it landed, with reason 1: the Adjudicator re-ran her cap on chain and found the payment over it. The bond is slashed; watcher-2 waited its turn and sent nothing | top-up `0xf2447412dfa4888e001954d32126b0be9d89a59fc475b5c67b05ddeb7fc8c0f2`, batch `0xfaaf0723511b200f028fabdf3cb94e0f4086a757fa5c99aab5372a7624cedb6e`, challenge `0xf1c061a1b2d388b7909ab8b9b8dd7de621eddf304f0cd226be866aec801d079f` |
 | 63 | **A deposit nobody can open.** bob deposits 0.1 QOR with a commitment and an opening sealed to no one. The sequencer voids it in batch 4, both watchtowers accept that, and the refund to bob is claimed and paid once the batch is final | deposit `0x123253bed2f24ef66266cc3c4bf881d33e9d6d00b97f9832730ef5a49b2a02d8`, batch `0xdefd49ecb69859832e52ea343731cb04457a05c2369db34cc4827d778124caba`, claim `0x41848c3e4254eb1c09e57d794cf25bf0ec1e0627e66df5ddd84c155eebbe2a80`, paid `0xec17cf1c22c273d57ef0dd36859e0218d8986fb7d04674026e37a1bd7bf5692c` |
 | 64 | **A forced freeze.** bob signs a freeze of alice and watcher-1 queues it on chain past the sequencer, as inbox entry 3. The sequencer's batch 5 takes it 13 s later, and alice's next payment is refused, frozen | `0x8eaa3baa41ff41c5904a394273a51eaf809a53cf681d2435346a96fb5e3557f7`, batch `0x08d5ba597a0fdb6281f88aec185a89a27285dc3a62a6cca255d26449886b536b` |
+
+## Version 3 on the main deployment, 21 Nov 2026
+
+The main clocks (`deployments/diana-v3.json`): an hour for a vouched-for batch, a day otherwise, a one-day policy delay and an hour to answer a promise claim. The bond is 5 QOR. Logs in `.state/diana-v3/logs`.
+
+| # | What | Transaction |
+|---|---|---|
+| 65 | The version 3 `ExitGovernor` deploys in 6,395,628 gas. alice deposits 2 QOR for herself and 1 QOR for bob (batches 0 and 1); sets a cap of 1 QOR an hour with bob as her guardian (batch 2); pays bob 0.5 QOR for "invoice 1", with a promise it kept; bob exits 0.5 QOR to the auditor's address (batch 3); alice exits 0.3 QOR to herself (batch 4). Both watchtowers verify every batch and watcher-1 vouches for each | deploy `0xff45e93d8f3cdcd486b507edddfe4f962b39fad120a8431f3f15806ddca1e002`, batches `0xcb2e485850b063d2caa6f269dbc71db9acae8b589d3409d809df51d6e2b0f926`, `0xfec726d3256309bddd5f1c0d356f31125c8679223237992a270547b94d16010c`, `0x8dff59eff1713e89669aac1430099d98b7da7215285c2034b1adfc474707c293`, `0xfcc9b8484d8ddd1f801ec25692c1787a3828a39c08824daa5e47de971af5cd0a`, `0x71dee0d1673af0a6d2dd5e2bb779947d96a14cd9b70c951de980d088fe95af5d` |
+| 66 | Both exits are claimed seconds after their batches became final, an hour after they landed, and paid through the budget in five payments over 18 minutes | claims `0x55c4f15636433077d28720681b58b57ef6e334c4986f32d2916ef1249fe71361`, `0x86c2f8ff4fc07ed8beea5b12856d3a60d51fd86c633955f30af727d9286753c9`; last payment `0xa71267f7aac52a65eea9b4a2cbbe8ec6b7f67b792e97556e20170fc8b947ec42` |
+
+## Winding down versions 1 and 2, 21 Nov 2026
+
+Each from a worktree of its own code (tags `v1` and `v2`), with one added command or script that lets any account pay the queue.
+
+| # | What | Transaction |
+|---|---|---|
+| 67 | **Version 2, main.** alice's 1.25 QOR and bob's 1 QOR exit in batch 4, which leaves nothing in accounts. The auditor vouches for the batch; once final, both payouts are claimed and the queue paid from bob's account until it was empty, at 12:04 UTC. Escrow: 0 | batch `0x9efcf8cb4d0d9366b90ca0907eea344fae710ae594e61db1e4f76b0fd233e2bc`, attestation `0xf1757675d73fcb72a74e04b97679601c87f5f322f66067e354b2b573754e5e73`, claims `0x999e6c17734d89f765d6b850c7e94936711ce28b75deff23681c7b1441e743a6`, `0xfd709045e2973043b29df5166fd51accd43a01ef4902e959e6048c033daee406`, last payment `0x12dcc8eaa09c7f3e121579589a3c7b7a4b5c1a4c24b9ab47d3b2bfeefaf356d5` |
+| 68 | **Version 1.** alice's 2.5 QOR and bob's 2.25 QOR exit; once final, both are claimed and the queue paid from alice's account in 53 payments, until it was empty. The 2.5 QOR left in the escrow is the escrow's half of a slashed bond, which no account owns, and stays there | last payment `0xab55f4aae98b06a1eeb8d8ac5c3f79f4c351db2a37be9a058e11f892f75b5457` |
+
+## Version 4 on the drill deployment, 21 Nov 2026
+
+Version 4's clocks on the drill deployment (`deployments/diana-v4-drill.json`): as version 3's, plus a 4-minute takeover delay. Every operator bonds 1 QOR. Each watchtower runs with `--standby`, so its watcher's standby sequencer runs in the same process. Logs in `.state/diana-v4-drill/logs`.
+
+| # | What | Transaction |
+|---|---|---|
+| 69 | The version 4 `ExitGovernor` deploys in 7,075,204 gas, 24,410 bytes of code. Each watcher bonds itself | deploy `0x9a7f107c46e4d69a1cd6d4c0ddd7e041a4ec50526a642c4c699bb0c47a59b5c3`, bonds `0x6d94ee21674de92da44342cf14a4f7bd0810a4259587bee0c8b1955d1ba0dde1`, `0xb2a16ef00451a99efb361ade6f21027784e399d179c6f58f0672e92edee54b40` |
+| 70 | **A bug, found and fixed.** The sequencer voided alice's first two deposits (batches 0 and 1): it read the deposit logs only up to a block number viem had cached, missed them, and took a missing opening for one that would not open. The void rule refunded both to alice; the watchtowers claimed the refunds once final and the budget pays them. Fixed in `de471a4`: a deposit whose log is not read yet waits for the next tick. alice's next two deposits, for herself and for bob, are credited (batches 2 and 3) | voids `0x7b1acf88eeb088d1c5bbd728909aa6aa8ab0f04a5f7e683ba4e42a803144a194`, `0x7d05eb47fcb41c3e04f9578efd5ee31292a24ac271f06668343e02a9385a3442`; refund claims `0x3b851fc59ade35b06195eafc58c98b6ef8f613a9bf155b6a480b80a02cfc8666`, `0xfaffa57e9f04b9ef7a5be5de6cba05bef7fe5a067fa9be1525c7a47d323a2a03`; credits `0xd88b461330c8513893ea7def237c3c3386d2cbb9109dc03f86dde5dfc1e15058`, `0xd9e864d9592e126489b6a0f517b443af2613d5cd6e834985a45ca2e5e01195e6` |
+| 71 | **Takeover of a silent sequencer.** alice pays bob 0.1 QOR for "drill invoice 1" (batch 4), and the sequencer is stopped at 12:08:19 UTC. watcher-1's standby finds its API silent for 71 s and forces a probe, a no-op, at 12:09:37; at 12:13:49, past the 4-minute takeover delay, it signs a takeover and becomes the sequencer (era 1, reason 1). Its batch 5 takes the probe; watcher-2 vouches for it, and watcher-1 does not vouch for its own | batch 4 `0x62f20587128f8645085b0b8baf1b7254ebfab8c49130b1ed7fe6f73d19a91eb2`, probe `0xc8b30c21521d7ea76d129137641d1d854d908a222b9fcd3fee887a19b281fdd7`, takeover `0x2859296d2fe874cd72f3ff825d84c25b20ca2c6b942fa0929828dfa4c15158ad`, batch 5 `0xbe775f74478ba222a34ca30c494f3124d79cadc5b6433dab05dbb51839741d35`, attestation `0x6a9f19a00d21b817f9b09ab46a31d0a2eab8c6199c3845e1ddca203a1cedd98e` |
+| 72 | **Payments carry on.** alice's next payment, "drill invoice 2", goes to watcher-1's sequencer, which promises it with its own key and bond and includes it in batch 6. The first sequencer, restarted, stands by: it opens and replays watcher-1's batches with its own ML-KEM key, and refuses transactions with HTTP 409, naming watcher-1 | batch 6 `0xa2135460776cb2d05bfe010d6176a271e86efc3fefef7437c4d85c9548a8dd88` |
+| 73 | **A proof of payment across the takeover.** For "drill invoice 2", in batch 6, signed by watcher-1: all six checks pass from `exitgov verify` and on the page, the key checked against watcher-1's bound key; "drill invoice 1", in batch 4, checks against the first sequencer's | `evidence/2026-11-21-drill-v4-takeover-proof-of-payment.json` |
+| 74 | **Takeover of an unbonded sequencer.** watcher-1's real key signs batch 7, which mints 3 QOR for watcher-1 with balanced totals. watcher-1's own watchtower proves it wrong 5 blocks (8 s) after it landed, and its 1 QOR bond is slashed. The first sequencer takes over at once (era 2, reason 2), 15 blocks after the lie, and includes alice's "drill invoice 3" | lie `0x05824bc6d822ab408991434eaa1209f538eeb164e30272f7d4393ed839ab13b6`, proof `0xeaac7fa0970f14b469320e50b7099b4c062876cfab72750a056861f7d2a320b3`, takeover `0x0b98baf08ed5e4e035907a168465d10e7b18aa86e873f719ec9d5560156035b9`, batch 7 `0xbf62220244077206dad936607e2dfd7b3f458f30fe79b2b3590178462b274966` |
+| 75 | **A bond withdrawn.** watcher-1 bonds 1 QOR again. Withdrawing it at once reverts with `BondLocked()` (`0x1caa378c`); at 12:30:54 UTC, 15 minutes after watcher-1 was replaced, with its batches final and no claim on its promises open, the bond is paid back. watcher-1 then bonds again, to stand by | bond `0x869fa769976345a114dbaea09b95f2d02ae716a1a28f442f6269b90d54ecdd3e`, withdrawal `0x247cb705f31ee897ac2beafc82a7a55c728ee0605d2b0ee2df82c983a996c468`, bond `0x217f719787f302926e8752f14a437f31aecf46c227f0b4a438c37332811ba63c` |
+
+## Version 4 on the main deployment, 21 Nov 2026
+
+The main clocks, plus a 30-minute takeover delay. Every operator bonds 5 QOR. Logs in `.state/diana-v4/logs`.
+
+| # | What | Transaction |
+|---|---|---|
+| 76 | The version 4 `ExitGovernor` deploys in 7,075,276 gas; each watcher bonds 5 QOR. alice sets a cap of 1 QOR an hour with bob as her guardian (batch 0), deposits 2 QOR (batch 1) and pays bob 0.5 QOR for "invoice 1" with a promise (batch 2); bob exits 0.5 QOR to the auditor's address (batch 3); alice deposits 1 QOR for bob (batch 4). watcher-1 vouches for every batch | deploy `0x6b0c72e85e1e967cb45f7f4a0b8214d3aed3e5c7491ffcbee466816df155e460`, bonds `0xf691c0528c22be5f5b077c6a24355aa5cb45a166a57c15dc22056551c72d6470`, `0x66db526a6c58108fb2b1cbf21af3a91678224f0250e8fbaee9503aaaa1e68d79`, batches `0xd7131e262483c29394ce0b861e530e8e73a19963767ece8b68027d29aae971b0`, `0x84cd72529f80b6b7fa762a4cdc0d76cf0f26df578a9b96c9488cfade61c79fc7`, `0x3ff78a44b084d078cdc92c54c6e3a7c4ec8894a54e64cfa9daab22ea2c2929a3`, `0x74429ccc48ef101e3bd7c2f79d7ffe6fa56171ddbf09281456599ddbfef42aba`, `0xfdc3dff05fba75d4b617a89bb79e0cc436825c86c53a214fda648720d9f58100` |

@@ -1,6 +1,6 @@
 # Threat model
 
-What Exit Governor version 3 protects, whom it trusts for what, and what each attack achieves against the deployed design. "Measured" points to a row in [EVIDENCE.md](EVIDENCE.md). The design is in [SPEC.md](SPEC.md).
+What Exit Governor version 4 protects, whom it trusts for what, and what each attack achieves against the deployed design. "Measured" points to a row in [EVIDENCE.md](EVIDENCE.md). The design is in [SPEC.md](SPEC.md).
 
 ## What is protected
 
@@ -11,14 +11,15 @@ What Exit Governor version 3 protects, whom it trusts for what, and what each at
 5. Each account's balance at the services: shown only to the account itself, after it signs in.
 6. A payee's money when the sequencer breaks its promise to include a payment.
 7. The ability to leave: any transaction the sequencer ignores, and a rollup whose sequencer has stopped.
+8. The ability to keep paying: a sequencer that stops or cheats is replaced by a bonded standby, from the state the standby followed all along.
 
 ## Who is trusted for what
 
 | Party | Trusted for | Not trusted for |
 |---|---|---|
 | QoreChain consensus | Ordering and including transactions; running `pqcVerify` and `pqcKeyStatus` correctly | Nothing more. Its validators sign with ed25519, which is classical |
-| Sequencer | Including transactions promptly | Correctness: every batch is checkable, and a wrong one costs its whole bond. Its promises: a broken one is paid from the bond. Liveness for leaving: any transaction can be forced past it, and if it stops, the escape hatch opens |
-| Watchers (2, run by the team) | Being online within the challenge window; vouching only for batches they replayed; not abusing the freeze | Moving funds. They cannot: claims pay the destination the user signed, hatch exits pay the account itself, refunds pay the depositor |
+| The active sequencer (one operator at a time) | Including transactions promptly | Correctness: every batch is checkable, and a wrong one costs its signer's whole bond. Its promises: a broken one is paid from its bond. Liveness: any transaction can be forced past it; if it leaves one waiting for the takeover delay, or loses its bond, a bonded standby takes over; if every operator stops, the escape hatch opens |
+| Watchers (2, run by the team), each also a standby operator | Being online within the challenge window; vouching only for batches they replayed; not abusing the freeze; standing by to take over | Moving funds. They cannot: claims pay the destination the user signed, hatch exits pay the account itself, refunds pay the depositor. Taking over a working sequencer: the contract allows a takeover only from a silent or unbonded one. Vouching for their own batches: refused |
 | Auditor | Nothing on chain. It can read every batch and deposit, by design, and may vouch for a batch | |
 | A guardian | Freezing the account it guards when its key is stolen, and not freezing it otherwise | Spending: it cannot move the account's balance or change its cap |
 | The web page and its server | Showing the page's real code | The state it shows. Balances, events and finality are read from the chain; receipts and promises are checked in the browser, and a wrong proof from a watchtower fails that check |
@@ -54,11 +55,24 @@ The safety of anything beyond the exit budget rests on **at least one honest wat
 | A guardian's key is stolen, or the guardian turns hostile | It can freeze the account and cancel every change the owner makes, so the account's balance can stay stuck in the rollup. It cannot spend it or change the cap. The escape hatch, if the rollup ever closes, pays every balance to its own account whatever its policy. Pick a guardian you trust with this, such as a second device |
 | A stranger freezes an account | Refused: a freeze must be signed by the account's guardian. **Measured:** a batch that applies one anyway is proven wrong (`test_guardian_aStrangerCannotFreeze`) |
 
+### On operators
+
+| Attack | What happens |
+|---|---|
+| A standby takes over a sequencer that works | Refused. A takeover needs an inbox entry that has waited `takeoverDelay` (30 minutes on main) or an active sequencer whose bond is below the minimum, plus the new operator's own bond and ML-DSA-87 signature. **Measured:** `test_takeover_needsSomethingWaiting`, `test_takeover_refusals` |
+| Two standbys take over one after the other | The second waits: each takeover restarts the silence clock for the new sequencer. The services stagger their attempts, and a takeover signature names the era, so it cannot be replayed later. **Measured:** `test_takeover_theClockRestartsForTheNewSequencer` |
+| Someone forces no-ops to provoke a takeover | A forced transaction only starts the clock; a live sequencer takes it in its next batch, seconds later, long before the delay. It costs the sender gas |
+| A sequencer that took over cheats | Its batches are checked like anyone's: a fraud proof slashes its own bond, not the others', and another operator may take over at once. **Measured:** watcher-1's lying batch proven wrong 8 s after it landed, and the first sequencer back 18 s after the lie (row 74) |
+| The new sequencer vouches for its own batches, to shorten their window | Refused: nobody attests a batch it signed. **Measured:** `test_attest_nobodyVouchesForTheirOwnBatch`; watcher-2, not watcher-1, vouched for watcher-1's batches (row 71) |
+| A replaced sequencer keeps signing batches | Refused: only the active operator's key is accepted. **Measured:** `test_takeover_aSilentSequencerIsReplaced` |
+| An operator withdraws its bond to escape a fraud proof or a promise | Locked until it has been replaced for `slowPeriod`, every batch it signed is final, and no claim on its promises is open. **Measured:** refused, then paid 15 minutes after replacement on the drill deployment (row 75); `test_withdraw_*` |
+| Every operator stops | Nobody can take over, and the escape hatch opens once an inbox entry has waited `hatchDelay`, which is longer than `takeoverDelay`. **Measured:** the hatch in rows 49, 50 and 55 |
+
 ### On deposits and privacy
 
 | Attack | What happens |
 |---|---|
-| Sequencer credits a deposit to itself or to another account | A credited deposit's transition names the recipient and salt it used; a fraud proof checks them against the commitment on chain. A credit without a matching opening is an invalid transaction, even for a deposit whose opening nobody knows. **Measured:** the library's proof convinces the Adjudicator (`vectors/core-v3.json`, `test_fraud_badOpening`) |
+| Sequencer credits a deposit to itself or to another account | A credited deposit's transition names the recipient and salt it used; a fraud proof checks them against the commitment on chain. A credit without a matching opening is an invalid transaction, even for a deposit whose opening nobody knows. **Measured:** the library's proof convinces the Adjudicator (`vectors/core-v4.json`, `test_fraud_badOpening`) |
 | Sequencer voids deposits to censor them | Void deposits are refunded to the depositor through the queue, so voiding costs nobody their money, and a sequencer that voided readable deposits would be plain to see. **Measured:** a deposit nobody could open, refunded (row 63) |
 | Learn whom a deposit was for | The opening is sealed with ML-KEM-1024 to the sequencer, the watchers and the auditor. The public sees the depositor, the amount and the time; with few users, timing and amounts can still link a deposit to an account |
 | Guess balances from a receipt or a fraud proof | Each account leaf includes a random blind fixed when the leaf is created, so the sibling hashes in a proof cannot be tested against guessed balances |
@@ -78,11 +92,11 @@ The safety of anything beyond the exit budget rests on **at least one honest wat
 | Attack | What happens |
 |---|---|
 | Sequencer censors a user | Any signed transaction can be queued on chain past it, and a batch may not leave an inbox entry waiting past the inclusion delay. **Measured:** rows 36 and 64 |
-| Sequencer stops | Once an inbox entry has waited past the hatch delay and every batch is final, anyone opens the escape hatch. Each account then leaves with its whole balance, paid to itself, and deposits no batch took are refunded. **Measured:** rows 49, 50 and 55 |
+| Sequencer stops | A bonded watcher takes over once an inbox entry has waited `takeoverDelay`; if nobody uses the rollup, a standby that finds the sequencer's API silent starts that clock with a forced no-op. Transactions the old sequencer accepted but never batched must be sent again. If every operator stops, anyone opens the escape hatch once an inbox entry has waited past the hatch delay and every batch is final: each account leaves with its whole balance, paid to itself, and deposits no batch took are refunded. **Measured:** a takeover 5 minutes 30 seconds after the drill sequencer stopped (row 71); the hatch in rows 49, 50 and 55 |
 | Watcher offline | A wrong batch nobody vouched for waits a day, so an offline watcher has longer to come back. **Measured:** the public RPC refused all the services' requests for 6 minutes and then 3 (row 29); a watcher on its own node avoids that |
 | Two watchers race with the same proof | Watchers after the first wait their turn and send only if the batch is still live. **Measured:** rows 40, 42 and 62 |
-| A service's classical key stolen | The services' EVM windows admit calls to the rollups and promise courts only, within a value cap. Batches, attestations, alarms and promises still need the service's ML-DSA-87 key |
-| Watcher compromised | It can freeze payouts and renew the freeze, vouch for a wrong batch, and force a reveal of a batch nobody vouched for. It cannot move funds, resume, or drop a claim alone. With a 2-of-2 quorum, one compromised watcher can stall exits indefinitely, on purpose |
+| A service's classical key stolen | The services' EVM windows admit calls to the rollups and promise courts only, within a value cap. Batches, attestations, alarms, promises and takeovers still need the service's ML-DSA-87 key |
+| Watcher compromised | It can freeze payouts and renew the freeze, vouch for a wrong batch, and force a reveal of a batch nobody vouched for. As an operator it can take over a silent or unbonded sequencer, and then sign wrong batches, which cost it its bond. It cannot move funds, resume, or drop a claim alone. With a 2-of-2 quorum, one compromised watcher can stall exits indefinitely, on purpose |
 | False challenges | A challenge that proves nothing reverts and costs only the challenger's gas, and so does a challenger's own bad data |
 | An inactive or broken precompile | Any answer from `pqcVerify` that is not exactly 32 bytes reverts. On diana, malformed inputs return a clean `false` (row 1) |
 | A payout recipient that refuses QOR, to block the queue | Its payment is credited for it to withdraw later, and the queue moves on |
@@ -101,6 +115,8 @@ With the measured reaction times (7 to 9 s, rows 17, 42 and 62), that is about 2
 
 **For an account whose key is stolen.** With a cap `c` and a guardian who freezes within `t` hours, the thief takes at most `c x (1 + t)`. Without a guardian, at most `c` an hour for as long as the owner has not moved the balance out; raising the cap waits a day.
 
+**For users when the sequencer stops.** With a standby online, payments wait at most `takeoverDelay` after the first ignored transaction is forced on chain (30 minutes on main, 4 on the drill deployment), plus, if nobody forces one, the quarter of that delay a standby waits before probing.
+
 This is arithmetic on the deployed parameters. Only the reaction times are measurements.
 
 ## What is not post-quantum
@@ -113,8 +129,8 @@ This is arithmetic on the deployed parameters. Only the reaction times are measu
 
 ## What this does not prove
 
-- **That watchers will be online.** Both are run by the team. A watcher must be a recipient of the sealed data, so watching is not open to anyone without a key.
-- **That the parameters are right for real value.** The bond is 5 QOR, and the 2% / 20%-per-hour budget, the 10 QOR floor, the 6-hour freeze and the one-day policy delay are set to show the mechanism on testnet.
+- **That watchers will be online.** Both are run by the team, and so are the standby sequencers. A watcher must be a recipient of the sealed data, so watching is not open to anyone without a key, and the operator set is fixed at deployment.
+- **That the parameters are right for real value.** The bonds are 5 QOR, and the 2% / 20%-per-hour budget, the 10 QOR floor, the 6-hour freeze, the one-day policy delay and the 30-minute takeover delay are set to show the mechanism on testnet.
 - **That the code is correct beyond its tests.** It has not been audited.
 - **That any of this works on mainnet,** where the precompiles are inactive.
 
@@ -123,3 +139,5 @@ This is arithmetic on the deployed parameters. Only the reaction times are measu
 - **Gas.** The chain charges at least half of a transaction's gas limit, whatever it uses (row 32). Services set limits close to the real cost.
 - **One window per account.** Opening an EVM window replaces the last one. Services that share an account across deployments open it for every rollup and promise court, or they keep replacing each other's.
 - **The services use one public RPC,** whose outages are listed in row 29.
+- **A cached block number.** viem caches the newest block number for a few seconds, so a service that reads logs up to it can miss the newest block. The sequencer voided two deposits that way before it was fixed (row 70); the void rule refunded both. It now reads the newest block uncached, and a deposit whose log it has not read waits for the next round.
+- **One account, one transaction at a time.** A watcher's watchtower and its standby sequencer run in one process with one transaction queue, so they never send from the same account at once.

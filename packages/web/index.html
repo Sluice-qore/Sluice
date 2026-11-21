@@ -18,7 +18,8 @@
         waits <span id="slow">longer</span>. Exits leave through a budget a watcher can freeze. Each account can set a
         spending cap and a guardian who can freeze it. Deposits name their recipient only to the operators. A payment
         comes with the sequencer's promise to include it, backed by its bond. If the sequencer ignores you, force any
-        transaction on chain; if it stops, anyone can open the escape hatch. Live on QoreChain testnet: everything below
+        transaction on chain; if it stops, a bonded watcher takes its place, and if every operator stops, anyone can
+        open the escape hatch. Live on QoreChain testnet: everything below
         is read from the chain when the page loads.
       </p>
       <p class="sub">Deployment <b id="deployment"></b>, contract <code id="rollup"></code>. <span id="switch"></span></p>
@@ -40,8 +41,9 @@
         <h2>Check a receipt</h2>
         <p class="note">
           A payout receipt says one exit is settled: transition <i>n</i> of batch <i>b</i> pays this amount to this
-          address. This page rebuilds the signed batch text, checks the sequencer's ML-DSA-87 signature in your browser,
-          asks the chain whether that key is the one the contract bound and whether the batch is final, and checks the
+          address. This page rebuilds the signed batch text, checks the ML-DSA-87 signature in your browser, asks the
+          chain whether that key is the one the contract bound for the operator that signed the batch and whether the
+          batch is final, and checks the
           transition against the batch's root.
         </p>
         <form id="receipt-form" class="row">
@@ -79,8 +81,8 @@
 
         <h3>Deposit</h3>
         <p class="note">
-          For yourself or anyone. The recipient is sealed with ML-KEM-1024 to the sequencer, the watchers and the
-          auditor; the chain shows who deposited how much, not for whom. A deposit is an EVM transaction, so it goes
+          For yourself or anyone. The recipient is sealed with ML-KEM-1024 to the operators (the sequencer and the
+          watchers) and the auditor; the chain shows who deposited how much, not for whom. A deposit is an EVM transaction, so it goes
           through an EVM wallet that holds the same account, such as MetaMask, while the account has an EVM window open.
         </p>
         <form id="deposit-form" class="row">
@@ -99,7 +101,7 @@
         <h3 id="pay">Pay</h3>
         <p class="note" id="pay-note">
           The sequencer answers with a promise, signed with its ML-DSA-87 key, to include the payment within two minutes.
-          If it does not, anyone holding the promise can claim it, and the sequencer's bond pays the payee.
+          If no batch does, anyone holding the promise can claim it, and that operator's bond pays the payee.
         </p>
         <form id="send-form" class="row">
           <label>To <input id="s-to" size="44" placeholder="0x…" /></label>
@@ -135,8 +137,8 @@
         <h3>Force an exit</h3>
         <p class="note">
           If the sequencer ignores your exit, sign it here and a watchtower queues it on chain. The contract checks your
-          signature, the sequencer's next batches must take it, and if the sequencer stops instead, the escape hatch
-          opens and every balance can leave.
+          signature, and the sequencer's next batches must take it. If it stops instead, a bonded watcher takes over and
+          takes it; if every operator stops, the escape hatch opens and every balance can leave.
         </p>
         <form id="force-form" class="row">
           <label>To <input id="f-to" size="44" placeholder="0x… (empty: this account)" /></label>
