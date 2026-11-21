@@ -89,6 +89,35 @@ function plainTxHash(rollup: Address, e: PlainEntry): Hex | undefined {
   return user && userTxHash(txText(rollup, user), e.signature);
 }
 
+/** Every transition's opening, rebuilt from a batch's plaintext; null if the plaintext does not decode. */
+export function openingsOf(rollup: Address, header: BatchHeader, plaintext: Hex): Opening[] | null {
+  const entries = decodePlaintext(plaintext);
+  if (!entries) return null;
+  const hashes: Hex[] = [];
+  const posts: Hex[] = [];
+  const leaves: Hex[] = [];
+  let pre = header.prevState;
+  for (const [i, e] of entries.entries()) {
+    const h = plainTxHash(rollup, e);
+    if (!h) return null;
+    const post = stateDigest(e);
+    hashes.push(h);
+    posts.push(post);
+    leaves.push(transitionLeaf(i, h, pre, post, e.payTo, e.payAmount, e.blind));
+    pre = post;
+  }
+  return entries.map((e, i) => ({
+    index: i,
+    txHash: hashes[i]!,
+    preState: i === 0 ? header.prevState : posts[i - 1]!,
+    postState: posts[i]!,
+    payTo: e.payTo,
+    payAmount: e.payAmount,
+    blind: e.blind,
+    proof: transitionProof(leaves, i),
+  }));
+}
+
 const sameState = (s: StateOpening, e: PlainEntry) =>
   s.accountsRoot === e.accountsRoot && s.supply === e.supply && s.exited === e.exited;
 const sameOutcome = (step: Step, e: PlainEntry) =>

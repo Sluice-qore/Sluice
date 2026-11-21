@@ -2,7 +2,7 @@ import { createPublicClient, createWalletClient, defineChain, http } from "viem"
 import type { Abi, ContractConstructorArgs, ContractFunctionArgs, ContractFunctionName, Hash, TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { classifyEvmWindowRejection } from "@qorechain/sdk";
-import { adjudicatorAbi, exitGovernorAbi, getLogsChunked } from "@exitgov/core";
+import { adjudicatorAbi, exitGovernorAbi, getLogsChunked, promiseCourtAbi } from "@exitgov/core";
 import type { Address } from "@exitgov/core";
 import { adjudicatorBytecode, exitGovernorBytecode } from "./artifact.js";
 import { diana } from "./config.js";
@@ -22,24 +22,38 @@ export function walletFor(actor: Actor) {
 }
 
 type Writable = ContractFunctionName<typeof exitGovernorAbi, "nonpayable" | "payable">;
+type CourtWritable = ContractFunctionName<typeof promiseCourtAbi, "nonpayable">;
 
-/** Simulate, send and wait. A revert surfaces with its decoded error before any gas is spent. */
-export async function write<F extends Writable>(
+export function write<F extends Writable>(
   actor: Actor,
   rollup: Address,
   functionName: F,
   args: ContractFunctionArgs<typeof exitGovernorAbi, "nonpayable" | "payable", F>,
   value?: bigint,
 ): Promise<TransactionReceipt> {
+  return send(actor, rollup, exitGovernorAbi as Abi, functionName, args as readonly unknown[], value);
+}
+
+export function writeCourt<F extends CourtWritable>(
+  actor: Actor,
+  court: Address,
+  functionName: F,
+  args: ContractFunctionArgs<typeof promiseCourtAbi, "nonpayable", F>,
+): Promise<TransactionReceipt> {
+  return send(actor, court, promiseCourtAbi as Abi, functionName, args as readonly unknown[]);
+}
+
+/** Simulate, send and wait. A revert surfaces with its decoded error before any gas is spent. */
+async function send(
+  actor: Actor,
+  address: Address,
+  abi: Abi,
+  functionName: string,
+  args: readonly unknown[],
+  value?: bigint,
+): Promise<TransactionReceipt> {
   const account = privateKeyToAccount(actor.privateKey);
-  const { request } = await publicClient.simulateContract({
-    address: rollup,
-    abi: exitGovernorAbi as Abi,
-    functionName,
-    args: args as readonly unknown[],
-    account,
-    value,
-  });
+  const { request } = await publicClient.simulateContract({ address, abi, functionName, args, account, value });
   const gasPrice = await publicClient.getGasPrice();
   const hash = await walletFor(actor)
     .writeContract({ ...request, gasPrice } as never)
@@ -80,7 +94,7 @@ export async function deployAdjudicator(actor: Actor) {
 
 export type GovernorConfig = ContractConstructorArgs<typeof exitGovernorAbi>[0];
 
-/** Deploying the governor takes about 5.0M gas, over the RPC's 5M estimate cap, so the limit is set here. The chain charges at least half of any limit (EVIDENCE row 32). */
+/** Deploying the governor and the promise court it creates takes over the RPC's 5M estimate cap, so the limit is set here. The chain charges at least half of any limit (EVIDENCE row 32). */
 export async function deployGovernor(actor: Actor, config: GovernorConfig, bond: bigint) {
   const gasPrice = await publicClient.getGasPrice();
   return deployed(
@@ -89,7 +103,7 @@ export async function deployGovernor(actor: Actor, config: GovernorConfig, bond:
       bytecode: exitGovernorBytecode,
       args: [config],
       value: bond,
-      gas: 6_500_000n,
+      gas: 7_500_000n,
       gasPrice,
     }),
   );

@@ -6,19 +6,28 @@ import {
   checkBatch,
   decodePlaintext,
   exitGovernorAbi,
+  isUserKind,
+  KIND_CANCEL,
+  KIND_EXIT,
+  KIND_FREEZE,
+  KIND_POLICY,
+  KIND_TRANSFER,
+  KIND_UNFREEZE,
+  openingsOf,
+  promiseCourtAbi,
   RollupState,
   signText,
   stateDigest,
   headerState,
 } from "@exitgov/core";
 import type { Address, BatchHeader, Opening, Verdict } from "@exitgov/core";
-import { errorText, getLogs, publicClient, read, write } from "./chain.js";
+import { errorText, getLogs, publicClient, read, write, writeCourt } from "./chain.js";
 import { diana, loadDeployment, windowTargets } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import type { Actor } from "./keys.js";
 import { txQueue } from "./native.js";
-import { BoundKeys, inboxAt, inboxRange, openBatch, senders } from "./rollup.js";
+import { BoundKeys, inboxAt, inboxRange, openBatch, registryKey, senders } from "./rollup.js";
 import { Sessions } from "./signin.js";
 
 const REASON_INVARIANT = 1;
@@ -28,6 +37,15 @@ const KEEPER_EVERY_MS = 60_000;
 // Watchtowers act on the same events. Each waits this much longer than the one before it in the
 // deployment's watcher list, so the first one's transaction lands before the next one looks.
 const STAGGER_MS = 20_000;
+
+const KINDS: Record<string, number> = {
+  transfer: KIND_TRANSFER,
+  exit: KIND_EXIT,
+  policy: KIND_POLICY,
+  freeze: KIND_FREEZE,
+  unfreeze: KIND_UNFREEZE,
+  cancel: KIND_CANCEL,
+};
 
 type Event = Log & { eventName: string; args: Record<string, unknown> };
 
@@ -54,6 +72,9 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const alarmed = new Set<string>();
   const payouts = new Map<string, Payout>();
   const claimedPayouts = new Map<string, Payout>();
+  /** The batches this watchtower verified, to answer claims on promises they kept. */
+  const verified = new Map<bigint, { header: BatchHeader; plaintext: Hex }>();
+  const court = ((await read(d.rollup, "promiseCourt")) as Address).toLowerCase() as Address;
   let fromBlock = BigInt(d.deployBlock);
 
   serve(port, {
@@ -70,10 +91,15 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     "GET /account": async (req, url) => {
       const a = addressParam(url.pathname.split("/")[2]);
       sessions.require(req, a);
-      const mine = [...payouts.values()].filter((p) => p.from === a);
+      const mine = [...payouts.values(), ...claimedPayouts.values()].filter((p) => p.from === a);
+      const guarding = state
+        .entries()
+        .filter(([, x]) => x.policy.guardian.toLowerCase() === a || (x.policy.pending && x.policy.pendingGuardian.toLowerCase() === a))
+        .map(([account, x]) => ({ account, frozen: x.policy.frozen, pending: x.policy.pending, pendingAt: x.policy.pendingAt }));
       return {
         batch: next - 1n,
         account: state.get(a),
+        guarding,
         payouts: await Promise.all(
           mine.map(async (p) => ({
             batch: p.batch,
@@ -85,6 +111,24 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
         ),
       };
     },
+    /**
+     * A transfer's opening and signed fields, for a proof of payment. Asking takes the transfer's
+     * hash, which only the payer, or a payee it was given to, can know.
+     */
+    "GET /payment": async (_req, url) => {
+      const wanted = (url.pathname.split("/")[2] ?? "").toLowerCase();
+      for (const [b, v] of verified) {
+        const o = openingsOf(d.rollup, v.header, v.plaintext)?.find((x) => x.txHash === wanted);
+        if (!o) continue;
+        const e = decodePlaintext(v.plaintext)![o.index]!;
+        if (e.kind !== KIND_TRANSFER) throw new HttpError(400, "that transaction is not a transfer");
+        await keys.load([e.from]);
+        // The payer's bound key; a verifier checks it against the contract's binding.
+        const pubkey = bytesToHex(keys.rules().boundKey(e.from)!);
+        return { batch: b, opening: o, body: { from: e.from, to: e.to, amount: e.amount, nonce: e.nonce, ref: e.ref, signature: e.signature, pubkey } };
+      }
+      throw new HttpError(404, "no such transfer in a batch this watchtower verified");
+    },
     /** The opening of a payout this watchtower verified, for a payout receipt. */
     "GET /payout": (_req, url) => {
       const key = `${url.searchParams.get("batch")}:${url.searchParams.get("index")}`;
@@ -92,23 +136,29 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       if (!p) throw new HttpError(404, "no such payout in a batch this watchtower verified");
       return { batch: p.batch, opening: p.opening };
     },
-    /** Queues an account's signed exit on chain, past a sequencer that ignores it. The contract checks the signature. */
+    /**
+     * Queues a signed transaction on chain, past a sequencer that ignores it: an exit, a transfer,
+     * a policy change or a guardian's freeze. The contract checks the signature.
+     */
     "POST /force": async (_req, _url, body) => {
       const b = body as Record<string, string>;
-      const account = addressParam(b.account);
+      const kind = KINDS[b.kind ?? ""];
+      if (!kind || !isUserKind(kind)) throw new HttpError(400, `kind must be one of ${Object.keys(KINDS).join(", ")}`);
+      const from = addressParam(b.from);
       const to = addressParam(b.to);
+      const ref = (b.ref ?? `0x${"0".repeat(64)}`) as Hex;
       if (!/^\d{1,78}$/.test(b.amount ?? "") || !/^\d{1,20}$/.test(b.nonce ?? "")) throw new HttpError(400, "amount and nonce must be decimal integers");
+      if (!/^0x[0-9a-fA-F]{64}$/.test(ref)) throw new HttpError(400, "ref must be 32 bytes of hex");
       if (!/^0x[0-9a-fA-F]{9254}$/.test(b.signature ?? "")) throw new HttpError(400, "signature must be 4,627 bytes of hex");
-      await keys.load([account]);
-      const pubkey = keys.rules().boundKey(account);
-      if (!pubkey) throw new HttpError(400, "the account's key is not bound in the contract");
+      const pubkey = await registryKey(from);
+      if (!pubkey) throw new HttpError(400, "the signer has no ML-DSA-87 key registered");
       const r = await send(() =>
-        write(me, d.rollup, "forceExit", [account, to, BigInt(b.amount!), BigInt(b.nonce!), bytesToHex(pubkey), b.signature as Hex]),
+        write(me, d.rollup, "forceTx", [kind, from, to, BigInt(b.amount!), BigInt(b.nonce!), ref, bytesToHex(pubkey), b.signature as Hex]),
       ).catch((e: unknown) => {
-        throw new HttpError(400, `the contract refused the forced exit: ${errorText(e)}`);
+        throw new HttpError(400, `the contract refused the forced transaction: ${errorText(e)}`);
       });
-      const [ev] = parseEventLogs({ abi: exitGovernorAbi, logs: r.logs, eventName: "ForcedExitQueued" });
-      log(`relayed a forced exit for ${account}: inbox ${ev?.args.inboxIndex}, tx ${r.transactionHash}`);
+      const [ev] = parseEventLogs({ abi: exitGovernorAbi, logs: r.logs, eventName: "ForcedTxQueued" });
+      log(`relayed a forced ${b.kind} for ${from}: inbox ${ev?.args.inboxIndex}, tx ${r.transactionHash}`);
       return { inboxIndex: ev?.args.inboxIndex, tx: r.transactionHash };
     },
   });
@@ -149,9 +199,9 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     if (v.kind === "ok") {
       state = v.next;
       snapshots.set(b, state.clone());
+      verified.set(b, { header, plaintext });
       next = b + 1n;
-      const plain = decodePlaintext(plaintext)!;
-      for (const o of v.payouts) payouts.set(`${b}:${o.index}`, { batch: b, from: plain[o.index]!.from.toLowerCase() as Address, opening: o });
+      for (const p of v.payouts) payouts.set(`${b}:${p.opening.index}`, { batch: b, from: p.from, opening: p.opening });
       log(`batch ${b} verified: ${header.txCount} transitions, ${v.payouts.length} payouts, supply ${formatEther(header.supply)} QOR, exited ${formatEther(header.exited)} QOR`);
       attest(header).catch((e: unknown) => log(`attesting batch ${b} failed: ${errorText(e)}`));
       return;
@@ -177,6 +227,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       state = b === 0n ? new RollupState(d.rollup) : snapshots.get(b - 1n)!.clone();
       for (const k of [...snapshots.keys()]) if (k >= b) snapshots.delete(k);
       for (const k of [...unreadable.keys()]) if (k >= b) unreadable.delete(k);
+      for (const k of [...verified.keys()]) if (k >= b) verified.delete(k);
       for (const [k, p] of payouts) if (p.batch >= b) payouts.delete(k);
       next = b;
       return;
@@ -246,7 +297,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     for (const [account, acct] of last?.entries() ?? []) {
       if (acct.balance === 0n || ((await read(d.rollup, "hatchExited", [account])) as boolean)) continue;
       const p = last!.proof(account);
-      const r = await send(() => write(me, d.rollup, "hatchExit", [account, p.balance, p.nonce, p.siblings]));
+      const r = await send(() => write(me, d.rollup, "hatchExit", [p]));
       log(`queued ${account}'s hatch exit of ${formatEther(p.balance)} QOR: tx ${r.transactionHash}`);
     }
     const start = (await read(d.rollup, "hatchInboxEnd")) as bigint;
@@ -279,6 +330,22 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     log(`paid ${formatEther(paid)} QOR of queued exits: tx ${r.transactionHash}`);
   };
 
+  /**
+   * Answers a claim on a promise kept in a batch this watchtower verified, so only broken
+   * promises are ever paid. The sequencer answers too; watchers after the first wait their turn,
+   * and an answer someone already gave fails its simulation and costs nothing.
+   */
+  const answer = async (id: Hex, txHash: Hex, upTo: bigint) => {
+    for (const [b, v] of [...verified].filter(([k]) => k <= upTo)) {
+      const o = openingsOf(d.rollup, v.header, v.plaintext)?.find((x) => x.txHash === txHash);
+      if (!o) continue;
+      await stagger(STAGGER_MS / 2);
+      const r = await send(() => writeCourt(me, court, "answerPromise", [id, b, o])).catch(() => null);
+      if (r) log(`answered the claim on promise ${id.slice(0, 10)}… with transition ${o.index} of batch ${b}: ${r.transactionHash}`);
+      return;
+    }
+  };
+
   let busy = false;
   const tick = async () => {
     if (busy) return;
@@ -289,6 +356,9 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       const logs = await getLogs(d.rollup, fromBlock, head);
       const events = parseEventLogs({ abi: exitGovernorAbi, logs }) as unknown as Event[];
       for (const ev of events) await onLog(ev);
+      for (const ev of parseEventLogs({ abi: promiseCourtAbi, logs: await getLogs(court, fromBlock, head), eventName: "PromiseClaimed" })) {
+        await answer(ev.args.id, ev.args.txHash, ev.args.batchIndex);
+      }
       fromBlock = head + 1n;
     } catch (e) {
       log(`tick failed: ${errorText(e)}`);

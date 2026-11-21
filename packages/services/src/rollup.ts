@@ -2,16 +2,17 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { open, seal } from "@qorechain/qoreseal";
 import { qoreAddresses } from "@qorechain/sdk";
-import { bytesToHex, concat, hexToBytes, keccak256, toHex } from "viem";
+import { bytesToHex, concat, decodeAbiParameters, encodeAbiParameters, hexToBytes, keccak256, parseEventLogs, toHex } from "viem";
 import type { Hex } from "viem";
-import { checkBatch, decodePlaintext, KIND_EXIT, KIND_TRANSFER, RollupState, submittedBatches } from "@exitgov/core";
+import { checkBatch, commitment, decodePlaintext, exitGovernorAbi, isUserKind, RollupState, submittedBatches } from "@exitgov/core";
 import type { Address, InboxEntry, Rules } from "@exitgov/core";
-import { publicClient, read } from "./chain.js";
+import { getLogs, publicClient, read } from "./chain.js";
 import { diana, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
 import type { Actor } from "./keys.js";
 
 export const purpose = (rollup: Address, index: bigint) => `exitgov-batch:${rollup}:${index}`;
+export const depositPurpose = (rollup: Address) => `exitgov-deposit:${rollup}`;
 
 /** The ML-DSA-87 key the chain's registry holds for an account, whether or not the contract bound it. */
 export async function registryKey(account: Address): Promise<Uint8Array | null> {
@@ -32,10 +33,12 @@ export class BoundKeys {
   constructor(
     private rollup: Address,
     private minExit: bigint,
+    private policyDelay: bigint,
   ) {}
 
   static async for(rollup: Address): Promise<BoundKeys> {
-    return new BoundKeys(rollup, (await read(rollup, "minExit")) as bigint);
+    const [minExit, policyDelay] = (await Promise.all([read(rollup, "minExit"), read(rollup, "policyDelay")])) as [bigint, bigint];
+    return new BoundKeys(rollup, minExit, policyDelay);
   }
 
   async load(accounts: Address[]): Promise<void> {
@@ -58,22 +61,61 @@ export class BoundKeys {
       rollup: this.rollup,
       chainId: diana.chainId,
       minExit: this.minExit,
+      policyDelay: this.policyDelay,
       boundKey: (a) => this.cache.get(a.toLowerCase()) ?? undefined,
     };
   }
 }
 
 export async function inboxAt(rollup: Address, index: bigint): Promise<InboxEntry> {
-  const [account, kind, time, to, nonce, amount] = (await read(rollup, "inbox", [index])) as readonly [
+  const [account, kind, inner, time, to, nonce, amount, data] = (await read(rollup, "inbox", [index])) as readonly [
     Address,
+    number,
     number,
     bigint,
     Address,
     bigint,
     bigint,
+    Hex,
   ];
   if (kind !== 1 && kind !== 4) throw new Error(`inbox entry ${index} has kind ${kind}`);
-  return { kind, index, account: account.toLowerCase() as Address, to: to.toLowerCase() as Address, amount, nonce, time };
+  const lower = (a: Address) => a.toLowerCase() as Address;
+  return { kind, index, account: lower(account), inner, to: lower(to), amount, nonce, data, time };
+}
+
+/**
+ * Seals a deposit's opening, abi.encode(recipient, salt), to the sequencer, the watchers and the
+ * auditor (SPEC section 7). Only the commitment goes on chain in the clear.
+ */
+export function sealDeposit(rollup: Address, kemKeys: Uint8Array[], recipient: Address, salt: Hex): { commitment: Hex; sealed: Hex } {
+  const opening = encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [recipient, salt]);
+  const envelope = seal({
+    chainId: diana.chainId,
+    purpose: depositPurpose(rollup),
+    recipients: kemKeys.map((k) => ({ mlkemPublicKey: k })),
+    plaintext: hexToBytes(opening),
+    mode: "mlkem",
+  });
+  return { commitment: commitment(recipient, salt), sealed: bytesToHex(envelope) };
+}
+
+/** A deposit's opening, if the actor can decrypt it and it matches the commitment; otherwise undefined, and the deposit is void. */
+export function openDeposit(actor: Actor, rollup: Address, sealed: Hex, data: Hex): InboxEntry["opening"] {
+  try {
+    const bytes = open({ chainId: diana.chainId, purpose: depositPurpose(rollup), envelope: hexToBytes(sealed), keys: actor.seal });
+    const [recipient, salt] = decodeAbiParameters([{ type: "address" }, { type: "bytes32" }], toHex(bytes));
+    const lower = recipient.toLowerCase() as Address;
+    return BigInt(lower) !== 0n && commitment(lower, salt) === data ? { recipient: lower, salt } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Every deposit's sealed opening, by inbox index, from the DepositQueued events. */
+export async function sealedOpenings(rollup: Address, fromBlock: bigint): Promise<Map<bigint, Hex>> {
+  const logs = await getLogs(rollup, fromBlock, await publicClient.getBlockNumber());
+  const events = parseEventLogs({ abi: exitGovernorAbi, logs, eventName: "DepositQueued" });
+  return new Map(events.map((e) => [e.args.inboxIndex, e.args.sealedOpening]));
 }
 
 export async function inboxRange(rollup: Address, start: bigint, end: bigint): Promise<InboxEntry[]> {
@@ -120,9 +162,9 @@ export const stringify = (v: unknown) => JSON.stringify(v, (_, x) => (typeof x =
 export const parse = (s: string) =>
   JSON.parse(s, (_, x) => (typeof x === "string" && /^\d+n$/.test(x) ? BigInt(x.slice(0, -1)) : x));
 
-/** The senders whose bound keys a replay of this plaintext needs. */
+/** The signers whose bound keys a replay of this plaintext needs. */
 export function senders(plaintext: Hex): Address[] {
-  return (decodePlaintext(plaintext) ?? []).filter((e) => e.kind === KIND_TRANSFER || e.kind === KIND_EXIT).map((e) => e.from);
+  return (decodePlaintext(plaintext) ?? []).filter((e) => isUserKind(e.kind)).map((e) => e.from);
 }
 
 export const savedBatchFile = (i: bigint) => resolve(STATE_DIR, "sequencer", `batch-${i}.json`);
