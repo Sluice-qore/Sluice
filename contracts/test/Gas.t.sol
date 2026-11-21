@@ -15,7 +15,7 @@ import {Harness} from "./utils/Harness.sol";
 /// about 90,000 here), so 100,000 is added per signature check.
 contract GasTest is Harness {
     uint256 constant CAP = 5_000_000;
-    uint256 constant RECIPIENTS = 3; // two watchers and the auditor
+    uint256 constant RECIPIENTS = 4; // the three operators and the auditor
     uint256 constant REAL_VERIFY = 100_000;
 
     function setUp() public override {
