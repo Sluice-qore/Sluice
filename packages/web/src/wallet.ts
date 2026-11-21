@@ -389,7 +389,7 @@ export async function force(toRaw: string, amountQor: string, out: HTMLElement) 
   const res = await api<{ inboxIndex: string; tx: Hex }>(verified.url, "/force", { kind: "exit", from, to, amount: amount.toString(), nonce: nonce.toString(), signature });
   out.insertAdjacentHTML(
     "beforeend",
-    `<p class="ok">Queued on chain as inbox entry ${esc(res.inboxIndex)} (<code>${esc(res.tx)}</code>). The sequencer's next batches must take it; if it stops instead, the escape hatch opens.</p>`,
+    `<p class="ok">Queued on chain as inbox entry ${esc(res.inboxIndex)} (<code>${esc(res.tx)}</code>). The sequencer's next batches must take it. If it stops instead, a bonded watcher takes over and takes it; if every operator stops, the escape hatch opens.</p>`,
   );
 }
 
