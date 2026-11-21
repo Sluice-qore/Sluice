@@ -19,12 +19,14 @@ export function short(a: string): string {
 
 export function who(a: string): string {
   const x = a.toLowerCase();
-  if (x === config.sequencer) return "the sequencer";
+  if (x === config.sequencer) return "the first sequencer";
   const w = config.watchers.indexOf(x as `0x${string}`);
   if (w >= 0) return `watcher ${w + 1}`;
   if (x === config.auditor) return "the auditor";
   return short(a);
 }
+
+export const plural = (n: bigint | number, word: string) => `${n} ${word}${BigInt(n) === 1n ? "" : "s"}`;
 
 export function ago(unixSeconds: number): string {
   const s = Math.max(0, Math.round(Date.now() / 1000 - unixSeconds));

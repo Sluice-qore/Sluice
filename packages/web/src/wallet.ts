@@ -21,9 +21,9 @@ import {
   ZERO_ADDRESS,
 } from "@exitgov/core";
 import type { Address, GuardKind, Hex } from "@exitgov/core";
-import { api, chain, client, config, deploymentName, rollup } from "./config.js";
+import { api, chain, client, config, deploymentName, rollup, sequencerApi } from "./config.js";
 import { syncEvents } from "./events.js";
-import { esc, qor, short, utc } from "./format.js";
+import { esc, qor, short, utc, who } from "./format.js";
 import { checkAccount, checkPayment } from "./receipt.js";
 
 // QoreX signs "qorechain-msg-v1|<chain id>|" + data with the account's registered ML-DSA-87 key
@@ -77,8 +77,9 @@ interface Guarded {
   pendingAt: string;
 }
 
-/** The sequencer's signed promise to include a transfer (SPEC section 14). */
+/** An operator's signed promise to include a transfer, backed by its bond (SPEC section 14). */
 interface PromiseJson {
+  sequencer: Address;
   txHash: Hex;
   to: Address;
   amount: string;
@@ -147,22 +148,28 @@ export async function connect(el: HTMLElement) {
   const { bech32Address } = await q.getKey(config.chainId);
   me = { bech32: bech32Address, evm: toEvmAddress(bech32Address) };
   const expires = BigInt(Math.floor(Date.now() / 1000) + 8 * 3600);
-  const signature = await sign(signinText(config.rollup, me.evm, expires));
-  for (const url of [config.sequencerApi, ...config.watchtowerApis]) {
-    try {
-      const { token } = await api<{ token: string }>(url, "/session", { account: me.evm, expires: expires.toString(), signature });
-      tokens.set(url, token);
-    } catch {
-      // that service is down or refused; the panel says which data is missing
-    }
-  }
+  signin = { expires: expires.toString(), signature: await sign(signinText(config.rollup, me.evm, expires)) };
+  await Promise.all([...config.operatorApis.values(), ...config.watchtowerApis].map(session));
   await refresh(el);
 }
 
+/** The sign-in this page signed at connect, reused for any service, the sequencer that takes over included. */
+let signin: { expires: string; signature: Hex } | null = null;
+
+/** A session with the service, opened with the stored sign-in if there is none yet; null if the service is down or refuses. */
+async function session(url: string): Promise<string | null> {
+  const known = tokens.get(url);
+  if (known || !me || !signin) return known ?? null;
+  const res = await api<{ token: string }>(url, "/session", { account: me.evm, ...signin }).catch(() => null);
+  if (res) tokens.set(url, res.token);
+  return res?.token ?? null;
+}
+
 async function sequencerAccount(): Promise<AccountJson | null> {
-  const token = tokens.get(config.sequencerApi);
-  if (!token) return null;
-  return (await api<{ pending: AccountJson }>(config.sequencerApi, `/account/${account()}`, undefined, token).catch(() => null))?.pending ?? null;
+  const url = await sequencerApi().catch(() => null);
+  const token = url && (await session(url));
+  if (!url || !token) return null;
+  return (await api<{ pending: AccountJson }>(url, `/account/${account()}`, undefined, token).catch(() => null))?.pending ?? null;
 }
 
 async function watchtowerAccount(): Promise<{ url: string; account: AccountJson; payouts: MyPayout[]; guarding: Guarded[] } | null> {
@@ -207,13 +214,13 @@ function describePolicy(p: PolicyJson): string[] {
   return lines;
 }
 
-/** Checks a promise in the browser: the sequencer's signature, its bound key, and the bond behind it. */
+/** Checks a promise in the browser: the signature, the signing operator's bound key, and the bond behind it. */
 async function promiseStatus(p: PromiseJson): Promise<string> {
-  const text = promiseText(config.rollup, p.txHash, p.to, BigInt(p.amount), BigInt(p.batch), BigInt(p.by));
-  const [bound, bond] = await Promise.all([rollup.read.keyHash([config.sequencer]), rollup.read.bond()]);
-  const signed = verifyText(hexToBytes(p.pubkey), config.chainId, text, p.signature) && bound === keccak256(p.pubkey);
-  if (!signed) return `<span class="pill bad">bad promise</span> the signature does not verify under the sequencer's bound key`;
-  return `<span class="pill ok">promised</span> signed by the sequencer: in batch ${esc(p.batch)} or earlier, by ${utc(Number(p.by))}, or its bond pays ${qor(BigInt(p.amount))}. The bond holds ${qor(bond)}`;
+  const text = promiseText(config.rollup, p.sequencer, p.txHash, p.to, BigInt(p.amount), BigInt(p.batch), BigInt(p.by));
+  const [bound, bond, isOperator] = await Promise.all([rollup.read.keyHash([p.sequencer]), rollup.read.bondOf([p.sequencer]), rollup.read.isOperator([p.sequencer])]);
+  const signed = isOperator && verifyText(hexToBytes(p.pubkey), config.chainId, text, p.signature) && bound === keccak256(p.pubkey);
+  if (!signed) return `<span class="pill bad">bad promise</span> the signature does not verify under an operator's bound key`;
+  return `<span class="pill ok">promised</span> signed by ${esc(who(p.sequencer))}: in batch ${esc(p.batch)} or earlier, by ${utc(Number(p.by))}, or its bond pays ${qor(BigInt(p.amount))}. The bond holds ${qor(bond)}`;
 }
 
 export async function refresh(el: HTMLElement) {
@@ -230,7 +237,7 @@ export async function refresh(el: HTMLElement) {
     lines.push(`<li>In the rollup: ${qor(BigInt(pending.balance))} to spend, next nonce ${esc(pending.nonce)}</li>`);
     for (const l of describePolicy(pending.policy)) lines.push(`<li>${l}</li>`);
   } else {
-    lines.push(`<li>The sequencer at ${esc(config.sequencerApi)} is not answering this page. If it ignores you, force your exit on chain below.</li>`);
+    lines.push(`<li>The active sequencer is not answering this page. If it ignores you, force your exit on chain below: a bonded watcher takes over if it stays silent.</li>`);
   }
   if (verified) {
     lines.push(`<li>A watchtower's verified copy holds ${qor(BigInt(verified.account.balance))} for you. <button type="button" id="my-receipt">Check my settled balance</button></li>`);
@@ -267,7 +274,7 @@ export async function refresh(el: HTMLElement) {
   el.innerHTML = `<p>Connected and signed in: <code>${esc(me.bech32)}</code> (<code>${esc(a)}</code>)</p><ul class="facts">${lines.join("")}</ul><div id="wallet-out"></div>`;
   const out = el.querySelector<HTMLElement>("#wallet-out")!;
   const failInto = (e: Error) => (out.innerHTML = `<p class="bad">${esc(e.message)}</p>`);
-  el.querySelector("#bind")?.addEventListener("click", () => act(el, () => api(config.sequencerApi, "/bind", { account: a })));
+  el.querySelector("#bind")?.addEventListener("click", () => act(el, async () => api(await sequencerApi(), "/bind", { account: a })));
   el.querySelector("#my-receipt")?.addEventListener("click", () => checkAccount(out, a, tokens.get(verified!.url)!, verified!.url, false).catch(failInto));
   el.querySelectorAll<HTMLButtonElement>("[data-guard]").forEach((b) =>
     b.addEventListener("click", () => act(el, () => guard(Number(b.dataset.guard) as GuardKind, b.dataset.account as Address, out))),
@@ -313,7 +320,7 @@ async function nextNonce(): Promise<bigint> {
 async function signAndSend(out: HTMLElement, text: string, body: Record<string, string>) {
   out.innerHTML = `<p>QoreX shows you this text to sign with your ML-DSA-87 key:</p><pre>${esc(text)}</pre>`;
   const signature = await sign(text);
-  const res = await api<{ promise: PromiseJson | null }>(config.sequencerApi, "/tx", { ...body, signature });
+  const res = await api<{ promise: PromiseJson | null }>(await sequencerApi(), "/tx", { ...body, signature });
   out.insertAdjacentHTML("beforeend", `<p class="ok">Signed, and accepted by the sequencer for its next batch.</p>`);
   return { signature, promise: res.promise };
 }

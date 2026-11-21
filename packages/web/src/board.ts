@@ -1,6 +1,6 @@
 import type { Hex } from "@exitgov/core";
 import { api, client, config, rollup } from "./config.js";
-import { esc, qor, utc, who } from "./format.js";
+import { esc, plural, qor, utc, who } from "./format.js";
 
 export interface BoardState {
   batchCount: bigint;
@@ -28,10 +28,11 @@ async function pending(newest: bigint, attested: bigint, now: number, blockedFro
 }
 
 export async function renderBoard(el: HTMLElement): Promise<BoardState> {
-  const [escrow, bond, budget, frozenUntil, batchCount, attested, inboxLength, inboxEnd, claimCount, queueHead, totals, headState, blockedFrom, hatchOpen, block] =
+  const [escrow, active, era, budget, frozenUntil, batchCount, attested, inboxLength, inboxEnd, claimCount, queueHead, headState, blockedFrom, hatchOpen, block] =
     await Promise.all([
       rollup.read.escrow(),
-      rollup.read.bond(),
+      rollup.read.sequencer(),
+      rollup.read.era(),
       rollup.read.budgetNow(),
       rollup.read.frozenUntil(),
       rollup.read.batchCount(),
@@ -40,14 +41,19 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
       rollup.read.headInboxEnd(),
       rollup.read.claimCount(),
       rollup.read.queueHead(),
-      rollup.read.headTotals(),
       rollup.read.headState(),
       rollup.read.blockedFrom(),
       rollup.read.hatchOpen(),
       client.getBlock(),
     ]);
   const [available, capacity, refillPerHour] = budget;
-  const [supply, exited] = totals;
+  const head = batchCount > 0n ? await rollup.read.getBatch([batchCount - 1n]) : null;
+  const [supply, exited] = [head?.supply ?? 0n, head?.exited ?? 0n];
+  const bonds = await Promise.all(config.operators.map((o) => rollup.read.bondOf([o])));
+  const activeOperator = active.toLowerCase();
+  const operatorList = config.operators
+    .map((o, i) => `${o === activeOperator ? "<b>" : ""}${esc(who(o))}${o === activeOperator ? " (active)</b>" : ""} ${qor(bonds[i]!)}`)
+    .join(", ");
   const now = Number(block.timestamp);
   const frozen = Number(frozenUntil) > now;
   const latestFinal = await latestFinalBatch(batchCount);
@@ -55,7 +61,7 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
   const waiting = inboxLength - inboxEnd;
   const inboxNote = hatchOpen
     ? "No batch will take the rest: the hatch refunds each deposit no batch took, and pays every balance in full"
-    : "A batch may not leave one waiting long, and if the sequencer stops, anyone can open the escape hatch";
+    : "A batch may not leave one waiting long. If the sequencer leaves one waiting, a bonded watcher takes over; if every operator stops, anyone can open the escape hatch";
 
   const watchers = await Promise.all(
     config.watchtowerApis.map(async (url, i) => {
@@ -83,7 +89,8 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
     <ul class="facts">
       <li>${batchCount} live batches, ${attested} vouched for; latest final: ${latestFinal >= 0n ? `batch ${latestFinal}` : "none yet"}${note ? `; ${esc(note)}` : ""}</li>
       <li>Inbox: ${inboxEnd} of ${inboxLength} deposits and forced exits taken into batches${waiting > 0n ? `, ${waiting} waiting` : ""}. ${inboxNote}</li>
-      <li>${claimCount} payouts claimed, ${queueHead} fully paid. Sequencer bond ${qor(bond)}: lost to a fraud proof, and it pays any promise the sequencer breaks</li>
+      <li>${claimCount} payouts claimed, ${queueHead} fully paid.</li>
+      <li>Sequencer: ${esc(who(activeOperator))}${era > 0n ? `, after ${plural(era, "takeover")}` : ""}. Operators and their bonds: ${operatorList}. A bond is lost to a fraud proof against a batch its operator signed, and pays the promises that operator breaks</li>
       <li>block ${block.number}, read just now from <code>${esc(config.evmRpc)}</code></li>
     </ul>
     <ul class="facts">${watchers.join("")}</ul>`;

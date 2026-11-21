@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { bytesToHex } from "viem";
+import { bytesToHex, hexToBytes } from "viem";
 import {
   batchText,
   commitment,
@@ -23,7 +23,7 @@ import { publicClient, read, write } from "./chain.js";
 import { diana } from "./config.js";
 import type { Deployment } from "./config.js";
 import type { Actor } from "./keys.js";
-import { BoundKeys, rebuildFromSaved, registryKemKey, sealBatch } from "./rollup.js";
+import { BoundKeys, Ledger, sealBatch } from "./rollup.js";
 
 const MINT = 3n * 10n ** 18n;
 const blind = () => bytesToHex(randomBytes(32));
@@ -31,7 +31,7 @@ const blind = () => bytesToHex(randomBytes(32));
 export type DrillKind = "mint" | "redirect" | "books" | "cap";
 
 /**
- * A staged attack with the real sequencer key. "mint": a genuine transfer from `from`, in a batch
+ * A staged attack with the active sequencer's real key; `name` is that operator's key name. "mint": a genuine transfer from `from`, in a batch
  * whose accounts root also credits the sequencer 3 QOR; the totals still balance, so the contract
  * accepts it. "redirect": a genuine exit from `from` to `to`, whose payout the batch sends to the
  * sequencer instead. "cap": a genuine transfer past `from`'s spending cap, applied as if an hour had
@@ -41,16 +41,18 @@ export type DrillKind = "mint" | "redirect" | "books" | "cap";
  * submission, and nothing is sent.
  * Stop the sequencer service first: both would submit the next batch.
  */
-export async function lyingBatch(d: Deployment, seq: Actor, from: Actor, kind: DrillKind, to: Address, amount: bigint) {
+export async function lyingBatch(d: Deployment, name: string, seq: Actor, from: Actor, kind: DrillKind, to: Address, amount: bigint) {
   const keys = await BoundKeys.for(d.rollup);
-  const { state } = await rebuildFromSaved(d, keys);
+  const ledger = new Ledger(d, seq, name, keys);
+  await ledger.sync();
+  const state = ledger.state;
   await keys.load([from.evm]);
-  const [index, inboxStart, headTime, block] = await Promise.all([
+  const [index, inboxStart, block] = await Promise.all([
     read(d.rollup, "batchCount") as Promise<bigint>,
     read(d.rollup, "headInboxEnd") as Promise<bigint>,
-    read(d.rollup, "headTime") as Promise<bigint>,
     publicClient.getBlock(),
   ]);
+  const headTime = index === 0n ? 0n : ledger.saved(index - 1n)!.header.time;
   const time = block.timestamp > headTime ? block.timestamp : headTime;
   const nonce = state.get(from.evm).nonce;
   const txKind = kind === "redirect" ? KIND_EXIT : KIND_TRANSFER;
@@ -79,8 +81,7 @@ export async function lyingBatch(d: Deployment, seq: Actor, from: Actor, kind: D
     step = { ...honest, post: { ...honest.post, accountsRoot: minted.opening().accountsRoot, supply } };
   }
   const plaintext = encodePlaintext([step]);
-  const kemKeys = await Promise.all([...d.watchers, d.auditor].map(registryKemKey));
-  const sealed = sealBatch(d.rollup, index, kemKeys, salt, plaintext);
+  const sealed = sealBatch(d.rollup, index, d.kemKeys!.map((k) => hexToBytes(k)), salt, plaintext);
   const header = finishHeader(
     {
       ...draft,

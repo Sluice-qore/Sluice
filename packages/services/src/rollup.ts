@@ -1,11 +1,11 @@
-import { existsSync, readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { open, seal } from "@qorechain/qoreseal";
 import { qoreAddresses } from "@qorechain/sdk";
 import { bytesToHex, concat, decodeAbiParameters, encodeAbiParameters, hexToBytes, keccak256, parseEventLogs, toHex } from "viem";
 import type { Hex } from "viem";
 import { checkBatch, commitment, decodePlaintext, exitGovernorAbi, isUserKind, RollupState, submittedBatches } from "@exitgov/core";
-import type { Address, InboxEntry, Rules } from "@exitgov/core";
+import type { Address, BatchHeader, InboxEntry, Rules } from "@exitgov/core";
 import { getLogs, publicClient, read } from "./chain.js";
 import { diana, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
@@ -112,8 +112,8 @@ export function openDeposit(actor: Actor, rollup: Address, sealed: Hex, data: He
 }
 
 /** Every deposit's sealed opening, by inbox index, from the DepositQueued events. */
-export async function sealedOpenings(rollup: Address, fromBlock: bigint): Promise<Map<bigint, Hex>> {
-  const logs = await getLogs(rollup, fromBlock, await publicClient.getBlockNumber());
+export async function sealedOpenings(rollup: Address, fromBlock: bigint, toBlock?: bigint): Promise<Map<bigint, Hex>> {
+  const logs = await getLogs(rollup, fromBlock, toBlock ?? (await publicClient.getBlockNumber({ cacheTime: 0 })));
   const events = parseEventLogs({ abi: exitGovernorAbi, logs, eventName: "DepositQueued" });
   return new Map(events.map((e) => [e.args.inboxIndex, e.args.sealedOpening]));
 }
@@ -167,31 +167,89 @@ export function senders(plaintext: Hex): Address[] {
   return (decodePlaintext(plaintext) ?? []).filter((e) => isUserKind(e.kind)).map((e) => e.from);
 }
 
-export const savedBatchFile = (i: bigint) => resolve(STATE_DIR, "sequencer", `batch-${i}.json`);
+/** Where an operator keeps the batches it opened or wrote: salt, plaintext and header, by index. */
+export const savedBatchFile = (name: string, i: bigint) => resolve(STATE_DIR, name, `batch-${i}.json`);
 
-/** The committed state, rebuilt from the batches the sequencer saved and checked against the chain. */
-export async function rebuildFromSaved(d: Deployment, keys: BoundKeys) {
-  let state = new RollupState(d.rollup);
-  const snapshots = new Map<bigint, RollupState>();
-  const count = (await read(d.rollup, "batchCount")) as bigint;
-  const onChain = await submittedBatches(publicClient, d.rollup, BigInt(d.deployBlock));
-  for (let i = 0n; i < count; i++) {
-    const live = onChain.filter((b) => b.header.index === i).at(-1);
-    if (!live || !existsSync(savedBatchFile(i))) throw new Error(`no saved plaintext for live batch ${i}`);
-    const saved = parse(readFileSync(savedBatchFile(i), "utf8")) as { salt: Hex; plaintext: Hex };
-    const entries = await inboxRange(d.rollup, live.header.inboxStart, live.header.inboxEnd);
-    await keys.load(senders(saved.plaintext));
-    const v = checkBatch({
-      state,
-      rules: keys.rules(),
-      header: live.header,
-      salt: saved.salt,
-      plaintext: saved.plaintext,
-      inbox: (x) => entries.find((e) => e.index === x),
-    });
-    if (v.kind !== "ok") throw new Error(`saved batch ${i} does not replay: ${v.kind}`);
-    state = v.next;
-    snapshots.set(i, state.clone());
+export interface SavedBatch {
+  header: BatchHeader;
+  salt: Hex;
+  plaintext: Hex;
+}
+
+/**
+ * The rollup's state as the chain's live batches leave it, kept by one operator. Each batch is
+ * read from the operator's saved copy, or opened from its calldata with the operator's ML-KEM key
+ * and saved, then replayed; a batch that does not replay stops the ledger, since no honest
+ * operator builds on it. Every operator can follow every batch, because batches are sealed to all
+ * of them (SPEC section 17).
+ */
+export class Ledger {
+  state: RollupState;
+  snapshots = new Map<bigint, RollupState>();
+
+  constructor(
+    private d: Deployment,
+    private me: Actor,
+    private name: string,
+    private keys: BoundKeys,
+  ) {
+    this.state = new RollupState(d.rollup);
+    mkdirSync(dirname(savedBatchFile(name, 0n)), { recursive: true });
   }
-  return { state, snapshots };
+
+  get next(): bigint {
+    return BigInt(this.snapshots.size);
+  }
+
+  saved(i: bigint): SavedBatch | null {
+    const file = savedBatchFile(this.name, i);
+    return existsSync(file) ? (parse(readFileSync(file, "utf8")) as SavedBatch) : null;
+  }
+
+  save(b: SavedBatch) {
+    writeFileSync(savedBatchFile(this.name, b.header.index), stringify(b));
+  }
+
+  /** Records a batch this operator just submitted. */
+  append(b: SavedBatch, state: RollupState) {
+    this.save(b);
+    this.state = state;
+    this.snapshots.set(b.header.index, state.clone());
+  }
+
+  /** Catches up with the chain: rolls back rejected batches, then replays new ones. Returns the number rolled back. */
+  async sync(): Promise<bigint> {
+    const count = (await read(this.d.rollup, "batchCount")) as bigint;
+    let dropped = 0n;
+    if (count < this.next) {
+      dropped = this.next - count;
+      this.state = count === 0n ? new RollupState(this.d.rollup) : this.snapshots.get(count - 1n)!.clone();
+      for (let i = count; this.snapshots.has(i); i++) this.snapshots.delete(i);
+    }
+    if (count === this.next) return dropped;
+    const onChain = await submittedBatches(publicClient, this.d.rollup, BigInt(this.d.deployBlock));
+    for (let i = this.next; i < count; i++) {
+      const live = onChain.filter((b) => b.header.index === i).at(-1);
+      if (!live) throw new Error(`live batch ${i} has no submission`);
+      let b = this.saved(i);
+      if (!b || b.header.dataHash !== live.header.dataHash) {
+        const opened = openBatch(this.me, this.d.rollup, i, live.sealedPayload);
+        if (!opened) throw new Error(`cannot open batch ${i}`);
+        b = { header: live.header, ...opened };
+      }
+      const entries = await inboxRange(this.d.rollup, live.header.inboxStart, live.header.inboxEnd);
+      await this.keys.load(senders(b.plaintext));
+      const v = checkBatch({
+        state: this.state,
+        rules: this.keys.rules(),
+        header: live.header,
+        salt: b.salt,
+        plaintext: b.plaintext,
+        inbox: (x) => entries.find((e) => e.index === x),
+      });
+      if (v.kind !== "ok") throw new Error(`batch ${i} does not replay (${v.kind}); waiting for a watcher to prove it wrong`);
+      this.append(b, v.next);
+    }
+    return dropped;
+  }
 }

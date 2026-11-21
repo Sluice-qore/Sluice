@@ -16,18 +16,33 @@ interface Deployment {
 const records = import.meta.glob<Deployment>("../../../deployments/diana-*.json", { eager: true, import: "default" });
 const byName = Object.fromEntries(
   Object.entries(records)
-    .filter(([, d]) => d.version === 3)
+    .filter(([, d]) => d.version === 4)
     .map(([path, d]) => [path.split("/").pop()!.replace(".json", ""), d]),
 );
 
-/** Where each deployment's services run by default: main on 8787 to 8789, the drill deployment on 8797 to 8799. */
-const ports: Record<string, number> = { "diana-v3": 8787, "diana-v3-drill": 8797 };
+/**
+ * Where each deployment's services run by default: the first sequencer on the base port, the
+ * watchtowers one and two above it, and the watchers' standby sequencers three and four above.
+ */
+const ports: Record<string, number> = { "diana-v4": 8787, "diana-v4-drill": 8797 };
 
 const params = new URLSearchParams(location.search);
-export const deploymentName = params.get("deployment") ?? (byName["diana-v3"] ? "diana-v3" : "diana-v3-drill");
+export const deploymentName = params.get("deployment") ?? (byName["diana-v4"] ? "diana-v4" : "diana-v4-drill");
 const deployment = byName[deploymentName];
-if (!deployment) throw new Error(`no version 3 deployment named ${deploymentName}`);
+if (!deployment) throw new Error(`no version 4 deployment named ${deploymentName}`);
 const port = ports[deploymentName] ?? 8787;
+const watchers = deployment.watchers.map((w) => w.toLowerCase() as Address);
+
+/** Each operator's sequencer API; ?operators=<address>=<url>,... points a hosted page elsewhere. */
+const operatorApis = new Map<string, string>(
+  params.get("operators")
+    ? params
+        .get("operators")!
+        .split(",")
+        .map((x) => x.split("=") as [string, string])
+        .map(([a, u]) => [a.toLowerCase(), u])
+    : [[deployment.sequencer.toLowerCase(), `http://localhost:${port}`], ...watchers.map((w, i): [string, string] => [w, `http://localhost:${port + 3 + i}`])],
+);
 
 export const config = {
   chainId: "qorechain-diana",
@@ -36,13 +51,15 @@ export const config = {
   rollup: deployment.rollup as Address,
   promiseCourt: deployment.promiseCourt.toLowerCase() as Address,
   deployBlock: BigInt(deployment.deployBlock),
+  /** The first sequencer; the active one is whichever operator the contract names now. */
   sequencer: deployment.sequencer.toLowerCase() as Address,
-  watchers: deployment.watchers.map((w) => w.toLowerCase() as Address),
+  watchers,
+  operators: [deployment.sequencer.toLowerCase() as Address, ...watchers],
   auditor: deployment.auditor.toLowerCase() as Address,
   /** The ML-KEM-1024 keys a deposit's opening is sealed to: the sequencer's, the watchers' and the auditor's. */
   kemKeys: deployment.kemKeys,
-  // The services are ours; a page served elsewhere can point at them with ?sequencer=…&watchtowers=…
-  sequencerApi: params.get("sequencer") ?? import.meta.env.VITE_SEQUENCER ?? `http://localhost:${port}`,
+  // The services are ours; a page served elsewhere can point at them with ?operators=…&watchtowers=…
+  operatorApis,
   watchtowerApis: (params.get("watchtowers") ?? import.meta.env.VITE_WATCHTOWERS ?? `http://localhost:${port + 1},http://localhost:${port + 2}`)
     .split(",")
     .filter(Boolean),
@@ -59,6 +76,14 @@ export const client = createPublicClient({ chain, transport: http(config.evmRpc)
 
 export const rollup = getContract({ address: config.rollup, abi: exitGovernorAbi, client });
 export const court = getContract({ address: config.promiseCourt, abi: promiseCourtAbi, client });
+
+/** The API of the operator the contract names as the sequencer now. */
+export async function sequencerApi(): Promise<string> {
+  const active = (await rollup.read.sequencer()).toLowerCase();
+  const url = config.operatorApis.get(active);
+  if (!url) throw new Error(`this page knows no API for the active sequencer ${active}`);
+  return url;
+}
 
 /** Calls one of our services. One that cannot be reached throws fetch's TypeError; one that refuses throws its reason. */
 export async function api<T>(base: string, path: string, body?: unknown, token?: string): Promise<T> {

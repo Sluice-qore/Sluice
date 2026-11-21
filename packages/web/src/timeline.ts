@@ -1,11 +1,9 @@
 import { config } from "./config.js";
 import { blockTime, syncEvents } from "./events.js";
 import type { ContractEvent } from "./events.js";
-import { ALARM, ago, esc, FRAUD, qor, utc, who } from "./format.js";
+import { ALARM, ago, esc, FRAUD, plural, qor, utc, who } from "./format.js";
 
 const KIND_NAMES: Record<number, string> = { 2: "transfer", 3: "exit", 5: "policy change", 6: "freeze", 7: "unfreeze", 8: "cancellation" };
-
-const plural = (n: bigint | number, word: string) => `${n} ${word}${BigInt(n) === 1n ? "" : "s"}`;
 
 function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: string; tone?: string } | null {
   switch (ev.eventName) {
@@ -21,11 +19,18 @@ function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: 
         text: `${esc(who(ev.args.from))}'s signed ${KIND_NAMES[ev.args.kind] ?? "transaction"} queued on chain, past the sequencer, as inbox entry ${ev.args.inboxIndex}. The next batches must take it`,
       };
     case "BondPosted":
-      return { text: `${esc(who(ev.args.from))} bonded ${qor(ev.args.amount)}; the bond is now ${qor(ev.args.bond)}` };
+      return { text: `${esc(who(ev.args.from))} added ${qor(ev.args.amount)} to ${esc(who(ev.args.operator))}'s bond, now ${qor(ev.args.bond)}` };
+    case "BondWithdrawn":
+      return { text: `${esc(who(ev.args.operator))} withdrew its bond of ${qor(ev.args.amount)}: nothing it signed can cost it any more` };
+    case "SequencerReplaced":
+      return {
+        tone: "warn",
+        text: `${esc(who(ev.args.operator))} took over as sequencer from ${esc(who(ev.args.previous))}, ${ev.args.reason === 2 ? "whose bond was below the minimum" : "which had left an inbox entry waiting past the takeover delay"}. Era ${ev.args.era}`,
+      };
     case "BatchSubmitted":
       submittedAt.set(ev.args.index, ev.blockNumber);
       return {
-        text: `Batch ${ev.args.index}: ${plural(ev.args.txCount, "transition")}, signed by the sequencer's ML-DSA-87 key. Books: ${qor(ev.args.supply)} in accounts + ${qor(ev.args.exited)} sent out`,
+        text: `Batch ${ev.args.index}: ${plural(ev.args.txCount, "transition")}, signed by ${esc(who(ev.args.signer))}'s ML-DSA-87 key. Books: ${qor(ev.args.supply)} in accounts + ${qor(ev.args.exited)} sent out`,
       };
     case "BatchAttested":
       return { tone: "ok", text: `${esc(who(ev.args.signer))} opened and replayed batch ${ev.args.index} and vouched for it with an ML-DSA-87 signature` };

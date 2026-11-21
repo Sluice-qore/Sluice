@@ -26,13 +26,13 @@ import { diana, loadDeployment, windowTargets } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import type { Actor } from "./keys.js";
-import { txQueue } from "./native.js";
+import { txQueue, WINDOW_UQOR } from "./native.js";
 import { BoundKeys, inboxAt, inboxRange, openBatch, registryKey, senders } from "./rollup.js";
+import { runSequencer } from "./sequencer.js";
 import { Sessions } from "./signin.js";
 
 const REASON_INVARIANT = 1;
 const REASON_DATA_UNAVAILABLE = 2;
-const WINDOW_UQOR = 2_000_000n;
 const KEEPER_EVERY_MS = 60_000;
 // Watchtowers act on the same events. Each waits this much longer than the one before it in the
 // deployment's watcher list, so the first one's transaction lands before the next one looks.
@@ -55,20 +55,25 @@ interface Payout {
   opening: Opening;
 }
 
-export async function runWatchtower(name: string, port: number, intervalMs: number) {
+/**
+ * A watchtower. Given a sequencer port, it also runs this watcher's standby sequencer in the same
+ * process, sharing its transaction queue (SPEC section 17).
+ */
+export async function runWatchtower(name: string, port: number, intervalMs: number, sequencerPort?: number) {
   const d = loadDeployment();
   const me = await loadActor(name);
   const keys = await BoundKeys.for(d.rollup);
   const sessions = new Sessions(d.rollup);
   const log = (msg: string) => console.log(`${new Date().toISOString()} ${name} ${msg}`);
   const send = txQueue(me, WINDOW_UQOR, windowTargets(), log);
+  if (sequencerPort) runSequencer(name, sequencerPort, 10_000, send).catch((e: unknown) => log(`the standby sequencer stopped: ${errorText(e)}`));
   const myIndex = Math.max(0, d.watchers.map((w) => w.toLowerCase()).indexOf(me.evm));
   const stagger = (ms: number) => new Promise((r) => setTimeout(r, ms * myIndex));
 
   let state = new RollupState(d.rollup);
   const snapshots = new Map<bigint, RollupState>();
   let next = 0n; // the next batch index to verify
-  const unreadable = new Map<bigint, { header: BatchHeader; block: bigint }>();
+  const unreadable = new Map<bigint, { header: BatchHeader; signer: Address; block: bigint }>();
   const alarmed = new Set<string>();
   const payouts = new Map<string, Payout>();
   const claimedPayouts = new Map<string, Payout>();
@@ -181,8 +186,9 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     return onChain.dataHash === h.dataHash;
   };
 
-  /** Vouch for a verified batch, once, if it is the next one to be attested. */
-  const attest = async (h: BatchHeader) => {
+  /** Vouch for a verified batch, once, if it is the next one to be attested and another operator signed it. */
+  const attest = async (h: BatchHeader, signer: Address) => {
+    if (signer.toLowerCase() === me.evm) return;
     await stagger(STAGGER_MS / 2);
     if (((await read(d.rollup, "attestedCount")) as bigint) !== h.index || !(await stillLive(h))) return;
     const post = stateDigest(headerState(h));
@@ -191,7 +197,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     log(`attested batch ${h.index}: block ${r.blockNumber}, tx ${r.transactionHash}`);
   };
 
-  const verify = async (header: BatchHeader, salt: Hex, plaintext: Hex, block: bigint) => {
+  const verify = async (header: BatchHeader, signer: Address, salt: Hex, plaintext: Hex, block: bigint) => {
     const b = header.index;
     const entries = await inboxRange(d.rollup, header.inboxStart, header.inboxEnd);
     await keys.load(senders(plaintext));
@@ -203,7 +209,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       next = b + 1n;
       for (const p of v.payouts) payouts.set(`${b}:${p.opening.index}`, { batch: b, from: p.from, opening: p.opening });
       log(`batch ${b} verified: ${header.txCount} transitions, ${v.payouts.length} payouts, supply ${formatEther(header.supply)} QOR, exited ${formatEther(header.exited)} QOR`);
-      attest(header).catch((e: unknown) => log(`attesting batch ${b} failed: ${errorText(e)}`));
+      attest(header, signer).catch((e: unknown) => log(`attesting batch ${b} failed: ${errorText(e)}`));
       return;
     }
     // When catching up on history, the batch may already be gone; its BatchRejected event follows.
@@ -240,12 +246,13 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       if (call.functionName !== "submitBatch") return;
       const [h, , , sealed] = call.args;
       const header = { ...h, txCount: Number(h.txCount) };
+      const signer = a.signer as Address;
       const opened = openBatch(me, d.rollup, b, sealed);
       if (!opened) {
-        unreadable.set(b, { header, block: ev.blockNumber! });
+        unreadable.set(b, { header, signer, block: ev.blockNumber! });
         return alarm(b, REASON_DATA_UNAVAILABLE, "cannot open the sealed data");
       }
-      return verify(header, opened.salt, opened.plaintext, ev.blockNumber!);
+      return verify(header, signer, opened.salt, opened.plaintext, ev.blockNumber!);
     }
     if (ev.eventName === "PlaintextRevealed") {
       const b = a.index as bigint;
@@ -254,7 +261,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       const tx = await publicClient.getTransaction({ hash: ev.transactionHash! });
       const [, salt, plaintext] = decodeFunctionData({ abi: exitGovernorAbi, data: tx.input }).args as readonly [bigint, Hex, Hex];
       unreadable.delete(b);
-      return verify(pending.header, salt, plaintext, pending.block);
+      return verify(pending.header, pending.signer, salt, plaintext, pending.block);
     }
     if (ev.eventName === "ExitClaimed") {
       const key = `${a.batchIndex}:${a.position}`;

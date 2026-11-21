@@ -1,11 +1,10 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
-import { bytesToHex, parseEventLogs } from "viem";
+import { bytesToHex, hexToBytes, parseEventLogs } from "viem";
 import type { Hex } from "viem";
 import {
   batchText,
   draftBatch,
+  exitText,
   finishHeader,
   InvalidTx,
   KIND_CANCEL,
@@ -17,37 +16,28 @@ import {
   openingsOf,
   promiseCourtAbi,
   promiseText,
-  RollupState,
   signText,
+  takeoverText,
   txHash,
   userBody,
   ZERO32,
 } from "@exitgov/core";
-import type { Address, BatchHeader, InboxEntry, UserKind, UserTx } from "@exitgov/core";
+import type { Address, InboxEntry, UserKind, UserTx } from "@exitgov/core";
 import { errorText, getLogs, publicClient, read, write, writeCourt } from "./chain.js";
-import { diana, loadDeployment, windowTargets } from "./config.js";
+import { diana, loadDeployment, operatorApis, operators, windowTargets } from "./config.js";
 import type { Deployment } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import type { Actor } from "./keys.js";
-import { txQueue } from "./native.js";
-import {
-  BoundKeys,
-  inboxRange,
-  openDeposit,
-  parse,
-  rebuildFromSaved,
-  registryKemKey,
-  savedBatchFile,
-  sealBatch,
-  sealedOpenings,
-  stringify,
-} from "./rollup.js";
+import { txQueue, WINDOW_UQOR } from "./native.js";
+import { BoundKeys, inboxAt, inboxRange, Ledger, openDeposit, sealBatch, sealedOpenings } from "./rollup.js";
 import { Sessions } from "./signin.js";
 
-const QOR = 1_000_000n;
 /** How long a promise gives the sequencer to include a transfer. */
 const PROMISE_SECONDS = 120n;
+// Standbys act on the same chain state. Each waits this much longer than the one before it in the
+// operator list, so the first one's takeover lands before the next one looks.
+const STAGGER_MS = 20_000;
 
 const KINDS: Record<string, UserKind> = {
   transfer: KIND_TRANSFER,
@@ -58,9 +48,10 @@ const KINDS: Record<string, UserKind> = {
   cancel: KIND_CANCEL,
 };
 
-const log = (msg: string) => console.log(`${new Date().toISOString()} sequencer ${msg}`);
 const blind = () => bytesToHex(randomBytes(32));
 const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 interface Promised {
   txHash: Hex;
@@ -70,25 +61,44 @@ interface Promised {
   by: bigint;
 }
 
-export async function runSequencer(port: number, intervalMs: number) {
+/**
+ * The sequencer role, for any operator (SPEC section 17). While the operator is the active
+ * sequencer it accepts transactions, promises transfers, and builds, seals, signs and submits
+ * batches. Otherwise it stands by: it follows every batch, refuses transactions with the active
+ * operator's address, probes the active operator's API, and takes over once the contract allows.
+ * A watchtower passes its own transaction queue, so one account never sends two transactions at once.
+ */
+export async function runSequencer(name: string, port: number, intervalMs: number, sharedSend?: ReturnType<typeof txQueue>) {
   const d = loadDeployment();
-  const me = await loadActor("sequencer");
+  const me = await loadActor(name);
+  const log = (msg: string) => console.log(`${new Date().toISOString()} ${name} sequencer ${msg}`);
   const keys = await BoundKeys.for(d.rollup);
   const sessions = new Sessions(d.rollup);
-  const send = txQueue(me, 20n * QOR, windowTargets(), log);
-  const maxTxs = Number(await read(d.rollup, "maxTxsPerBatch"));
-  const court = ((await read(d.rollup, "promiseCourt")) as Address).toLowerCase() as Address;
-  mkdirSync(dirname(savedBatchFile(0n)), { recursive: true });
-  const kemKeys = await Promise.all([...d.watchers, d.auditor].map(registryKemKey));
-  let { state, snapshots } = await rebuildFromSaved(d, keys);
+  const send = sharedSend ?? txQueue(me, WINDOW_UQOR, windowTargets(), log);
+  const [maxTxs, minBond, takeoverDelay, courtAddress] = (await Promise.all([
+    read(d.rollup, "maxTxsPerBatch"),
+    read(d.rollup, "minBond"),
+    read(d.rollup, "takeoverDelay"),
+    read(d.rollup, "promiseCourt"),
+  ])) as [number, bigint, bigint, Address];
+  const court = courtAddress.toLowerCase() as Address;
+  const kemKeys = d.kemKeys!.map((k) => hexToBytes(k));
+  const order = operators(d);
+  const apis = operatorApis(d);
+  const ledger = new Ledger(d, me, name, keys);
+  await ledger.sync();
   let pool: UserTx[] = [];
   const promised = new Map<Hex, Promised>();
   const openings = new Map<bigint, Hex>();
   let openingsScanned = BigInt(d.deployBlock) - 1n;
-  log(`${d.rollup} at batch ${snapshots.size}, state ${state.digest()}`);
+  let active: Address = ((await read(d.rollup, "sequencer")) as Address).toLowerCase() as Address;
+  let wasActive = same(active, me.evm);
+  /** Since when the active operator's API has not answered, while we stand by. */
+  let unreachableSince: number | null = null;
+  log(`${d.rollup} at batch ${ledger.next}, state ${ledger.state.digest()}; ${wasActive ? "active" : `standing by for ${active}`}`);
 
   const pending = () => {
-    const s = state.clone();
+    const s = ledger.state.clone();
     for (const tx of pool) s.applyUser(tx, nowSeconds(), blind(), keys.rules());
     return s;
   };
@@ -97,7 +107,9 @@ export async function runSequencer(port: number, intervalMs: number) {
   const exposure = () => [...promised.values()].reduce((sum, p) => sum + p.amount, 0n);
 
   serve(port, {
+    "GET /health": async () => ({ operator: me.evm, active: same(active, me.evm), sequencer: active, batch: ledger.next }),
     "POST /tx": async (_req, _url, body) => {
+      if (!same(active, me.evm)) throw new HttpError(409, `${me.evm} is not the active sequencer; ${active} is`);
       const tx = parseTx(body);
       await keys.load([tx.from]);
       if (!keys.rules().boundKey(tx.from)) throw new HttpError(400, "the signer's key is not bound in the contract: call bindKey first");
@@ -126,13 +138,13 @@ export async function runSequencer(port: number, intervalMs: number) {
     "GET /account": (req, url) => {
       const a = addressParam(url.pathname.split("/")[2]);
       sessions.require(req, a);
-      return { committed: state.get(a), pending: pending().get(a), batch: snapshots.size - 1 };
+      return { committed: ledger.state.get(a), pending: pending().get(a), batch: ledger.next - 1n };
     },
     "GET /proof": (req, url) => {
       const a = addressParam(url.pathname.split("/")[2]);
       sessions.require(req, a);
-      const b = BigInt(url.searchParams.get("batch") ?? snapshots.size - 1);
-      const s = snapshots.get(b);
+      const b = BigInt(url.searchParams.get("batch") ?? ledger.next - 1n);
+      const s = ledger.snapshots.get(b);
       if (!s) throw new HttpError(404, `no state for batch ${b}`);
       return { batch: b, state: s.opening(), proof: s.proof(a) };
     },
@@ -141,37 +153,98 @@ export async function runSequencer(port: number, intervalMs: number) {
 
   /**
    * A signed promise to include the transfer by the batch after next and within two minutes, if
-   * the bond still covers everything promised (SPEC section 14); null otherwise.
+   * this operator's bond still covers everything it promised (SPEC section 14); null otherwise.
    */
   async function promise(tx: UserTx) {
-    const bond = (await read(d.rollup, "bond")) as bigint;
+    const bond = (await read(d.rollup, "bondOf", [me.evm])) as bigint;
     if (exposure() + tx.amount > bond) return null;
     const p: Promised = {
       txHash: txHash(d.rollup, tx, userBody(tx)),
       to: tx.to,
       amount: tx.amount,
-      batch: BigInt(snapshots.size) + 1n,
+      batch: ledger.next + 1n,
       by: nowSeconds() + PROMISE_SECONDS,
     };
     promised.set(p.txHash, p);
-    const text = promiseText(d.rollup, p.txHash, p.to, p.amount, p.batch, p.by);
-    return { ...p, text, signature: signText(me.pq, diana.chainId, text), pubkey: bytesToHex(me.pq.publicKey) };
+    const text = promiseText(d.rollup, me.evm, p.txHash, p.to, p.amount, p.batch, p.by);
+    return { ...p, sequencer: me.evm, text, signature: signText(me.pq, diana.chainId, text), pubkey: bytesToHex(me.pq.publicKey) };
   }
 
-  /** The deposits' openings, decrypted with the sequencer's own ML-KEM key. */
-  async function withOpenings(entries: InboxEntry[]): Promise<InboxEntry[]> {
-    const head = await publicClient.getBlockNumber();
-    if (entries.some((e) => e.kind === 1 && !openings.has(e.index)) && head > openingsScanned) {
-      for (const [k, v] of await sealedOpenings(d.rollup, openingsScanned + 1n)) openings.set(k, v);
+  /**
+   * The deposits' openings, decrypted with this operator's own ML-KEM key; null while a deposit's
+   * log has not been read yet. Only an opening that is there and does not open voids its deposit.
+   */
+  async function withOpenings(entries: InboxEntry[]): Promise<InboxEntry[] | null> {
+    if (entries.some((e) => e.kind === 1 && !openings.has(e.index))) {
+      const head = await publicClient.getBlockNumber({ cacheTime: 0 });
+      for (const [k, v] of await sealedOpenings(d.rollup, openingsScanned + 1n, head)) openings.set(k, v);
       openingsScanned = head;
+    }
+    const unread = entries.find((e) => e.kind === 1 && !openings.has(e.index));
+    if (unread) {
+      log(`waiting for the log of deposit ${unread.index}`);
+      return null;
     }
     return entries.map((e) => {
       if (e.kind !== 1) return e;
-      const sealed = openings.get(e.index);
-      const opening = sealed ? openDeposit(me, d.rollup, sealed, e.data) : undefined;
+      const opening = openDeposit(me, d.rollup, openings.get(e.index)!, e.data);
       if (!opening) log(`deposit ${e.index} cannot be opened: it will be refunded to ${e.account}`);
       return { ...e, opening };
     });
+  }
+
+  async function reachable(operator: Address): Promise<boolean> {
+    const url = apis.get(operator);
+    if (!url) return false;
+    try {
+      const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(5_000) });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Standing by: take over once the active operator is silent or unbonded; and if its API stops
+   * answering while nothing waits in the inbox, start the silence clock with a probe.
+   */
+  async function standBy() {
+    const myBond = (await read(d.rollup, "bondOf", [me.evm])) as bigint;
+    if (myBond < minBond) return;
+    const [activeBond, head, length, eraStart, block] = (await Promise.all([
+      read(d.rollup, "bondOf", [active]),
+      read(d.rollup, "headInboxEnd"),
+      read(d.rollup, "inboxLength"),
+      read(d.rollup, "eraStart"),
+      publicClient.getBlock(),
+    ])) as [bigint, bigint, bigint, bigint, { timestamp: bigint }];
+    let due = activeBond < minBond;
+    if (!due && head < length) {
+      const waiting = await inboxAt(d.rollup, head);
+      due = block.timestamp >= (waiting.time > eraStart ? waiting.time : eraStart) + takeoverDelay;
+    }
+    const rank = order.filter((o) => !same(o, active)).indexOf(me.evm);
+    if (due) {
+      await sleep(rank * STAGGER_MS);
+      if (!same((await read(d.rollup, "sequencer")) as Address, active)) return;
+      const era = (await read(d.rollup, "era")) as bigint;
+      const signature = signText(me.pq, diana.chainId, takeoverText(d.rollup, me.evm, era));
+      const r = await send(() => write(me, d.rollup, "takeOver", [me.evm, bytesToHex(me.pq.publicKey), signature]));
+      log(`took over from ${active} (${activeBond < minBond ? "unbonded" : "silent"}) in era ${era + 1n}: block ${r.blockNumber}, tx ${r.transactionHash}`);
+      return;
+    }
+    if (head < length || (await reachable(active))) {
+      unreachableSince = null;
+      return;
+    }
+    unreachableSince ??= Date.now();
+    if (Date.now() - unreachableSince < (Number(takeoverDelay) * 1000) / 4) return;
+    await sleep(rank * STAGGER_MS);
+    if (((await read(d.rollup, "inboxLength")) as bigint) > ((await read(d.rollup, "headInboxEnd")) as bigint)) return;
+    const signature = signText(me.pq, diana.chainId, exitText(d.rollup, me.evm, me.evm, 0n, 0n));
+    const r = await send(() => write(me, d.rollup, "forceTx", [KIND_EXIT, me.evm, me.evm, 0n, 0n, ZERO32, bytesToHex(me.pq.publicKey), signature]));
+    log(`${active} has not answered for ${Math.round((Date.now() - unreachableSince) / 1000)} s: probed it with a forced no-op, tx ${r.transactionHash}`);
+    unreachableSince = null;
   }
 
   let busy = false;
@@ -180,22 +253,33 @@ export async function runSequencer(port: number, intervalMs: number) {
     busy = true;
     try {
       if ((await read(d.rollup, "hatchOpen")) as boolean) return;
-      const chainCount = (await read(d.rollup, "batchCount")) as bigint;
-      if (chainCount < BigInt(snapshots.size)) {
-        // A challenge rejected our batches: roll back and requeue their transactions.
-        log(`rollback to batch ${chainCount}`);
-        state = chainCount === 0n ? new RollupState(d.rollup) : snapshots.get(chainCount - 1n)!.clone();
-        for (let i = chainCount; snapshots.has(i); i++) snapshots.delete(i);
+      active = ((await read(d.rollup, "sequencer")) as Address).toLowerCase() as Address;
+      const dropped = await ledger.sync();
+      if (dropped > 0n) {
+        log(`a challenge dropped ${dropped} batches; back at batch ${ledger.next}`);
         pool = [];
       }
-      await answerClaims(d, me, court, send);
+      await answerClaims(d, me, court, send, ledger, log);
+      if (!same(active, me.evm)) {
+        if (wasActive) {
+          log(`replaced as sequencer by ${active}; dropping ${pool.length} unbatched transactions, which their signers must send again`);
+          pool = [];
+          promised.clear();
+          wasActive = false;
+        }
+        return await standBy();
+      }
+      if (!wasActive) {
+        log(`active sequencer from batch ${ledger.next}`);
+        wasActive = true;
+      }
       // A watcher that could not read a batch demands its data: reveal it, or the batch and the bond are lost.
-      for (let b = (await read(d.rollup, "blockedFrom")) as bigint; b < chainCount; b = (await read(d.rollup, "blockedFrom")) as bigint) {
-        if (!existsSync(savedBatchFile(b))) {
-          log(`batch ${b}'s data is demanded, but this sequencer did not write it`);
+      for (let b = (await read(d.rollup, "blockedFrom")) as bigint; b < ledger.next; b = (await read(d.rollup, "blockedFrom")) as bigint) {
+        const saved = ledger.saved(b);
+        if (!saved) {
+          log(`batch ${b}'s data is demanded, but this operator has no copy`);
           break;
         }
-        const saved = parse(readFileSync(savedBatchFile(b), "utf8")) as { salt: Hex; plaintext: Hex };
         const r = await send(() => write(me, d.rollup, "revealPlaintext", [b, saved.salt, saved.plaintext]));
         log(`revealed batch ${b} on demand: block ${r.blockNumber}, tx ${r.transactionHash}`);
       }
@@ -205,28 +289,29 @@ export async function runSequencer(port: number, intervalMs: number) {
       const inboxLength = (await read(d.rollup, "inboxLength")) as bigint;
       const take = inboxLength - inboxStart > BigInt(maxTxs) ? BigInt(maxTxs) : inboxLength - inboxStart;
       const inbox = await withOpenings(await inboxRange(d.rollup, inboxStart, inboxStart + take));
-      if (inbox.length === 0 && pool.length === 0) return;
+      if (inbox === null || (inbox.length === 0 && pool.length === 0)) return;
+      if (((await read(d.rollup, "bondOf", [me.evm])) as bigint) < minBond) return log("cannot submit: the bond is below the minimum; top it up with postBond");
 
       // The batch's clock: the newest block's time, never before the last batch's.
-      const [block, headTime] = await Promise.all([publicClient.getBlock(), read(d.rollup, "headTime") as Promise<bigint>]);
+      const index = ledger.next;
+      const block = await publicClient.getBlock();
+      const headTime = index === 0n ? 0n : ledger.saved(index - 1n)!.header.time;
       const time = block.timestamp > headTime ? block.timestamp : headTime;
       const salt = bytesToHex(randomBytes(32));
-      const next = state.clone();
-      const draft = draftBatch(next, keys.rules(), { index: chainCount, inboxStart, inbox, txs: pool, salt, maxTxs, time, blind });
+      const next = ledger.state.clone();
+      const draft = draftBatch(next, keys.rules(), { index, inboxStart, inbox, txs: pool, salt, maxTxs, time, blind });
       for (const r of draft.rejected) log(`dropped tx from ${r.tx.from}: ${r.reason}`);
-      const sealed = sealBatch(d.rollup, chainCount, kemKeys, salt, draft.plaintext);
+      const sealed = sealBatch(d.rollup, index, kemKeys, salt, draft.plaintext);
       const header = finishHeader(draft, sealed);
       const signature = signText(me.pq, diana.chainId, batchText(d.rollup, header));
 
       const receipt = await send(() => write(me, d.rollup, "submitBatch", [header, bytesToHex(me.pq.publicKey), signature, sealed]));
-      writeFileSync(savedBatchFile(chainCount), stringify({ header, salt, plaintext: draft.plaintext }));
-      state = next;
-      snapshots.set(chainCount, state.clone());
+      ledger.append({ header, salt, plaintext: draft.plaintext }, next);
       const included = new Set(draft.steps.map((s) => s.tx));
       pool = pool.filter((tx) => !included.has(tx) && !draft.rejected.some((r) => r.tx === tx));
       // A promise whose transfer is in a submitted batch no longer counts against the bond.
       for (const s of draft.steps) promised.delete(s.txHash);
-      log(`batch ${chainCount}: ${draft.steps.length} transitions (${inbox.length} from the inbox), time ${time}, supply ${header.supply}, exited ${header.exited}, block ${receipt.blockNumber}, tx ${receipt.transactionHash}`);
+      log(`batch ${index}: ${draft.steps.length} transitions (${inbox.length} from the inbox), time ${time}, supply ${header.supply}, exited ${header.exited}, block ${receipt.blockNumber}, tx ${receipt.transactionHash}`);
     } catch (e) {
       log(`tick failed: ${errorText(e)}`);
     } finally {
@@ -241,10 +326,10 @@ export async function runSequencer(port: number, intervalMs: number) {
 let claimsScanned = 0n;
 
 /**
- * Answers every open claim on a promise the sequencer kept, with the transfer's opening from its
- * saved batches, so that only broken promises are ever paid.
+ * Answers every open claim on a promise that a live batch kept, whoever signed the promise, so
+ * that only broken promises are ever paid.
  */
-async function answerClaims(d: Deployment, me: Actor, court: Address, send: ReturnType<typeof txQueue>) {
+async function answerClaims(d: Deployment, me: Actor, court: Address, send: ReturnType<typeof txQueue>, ledger: Ledger, log: (msg: string) => void) {
   const head = await publicClient.getBlockNumber();
   const from = claimsScanned === 0n ? BigInt(d.deployBlock) : claimsScanned + 1n;
   if (from > head) return;
@@ -252,10 +337,9 @@ async function answerClaims(d: Deployment, me: Actor, court: Address, send: Retu
   claimsScanned = head;
   for (const ev of parseEventLogs({ abi: promiseCourtAbi, logs, eventName: "PromiseClaimed" })) {
     const { id, txHash: wanted, batchIndex } = ev.args;
-    for (let b = 0n; b <= batchIndex; b++) {
-      if (!existsSync(savedBatchFile(b))) continue;
-      const saved = parse(readFileSync(savedBatchFile(b), "utf8")) as { header: BatchHeader; plaintext: Hex };
-      const o = openingsOf(d.rollup, saved.header, saved.plaintext)?.find((x) => x.txHash === wanted);
+    for (let b = 0n; b <= batchIndex && b < ledger.next; b++) {
+      const saved = ledger.saved(b);
+      const o = saved && openingsOf(d.rollup, saved.header, saved.plaintext)?.find((x) => x.txHash === wanted);
       if (!o) continue;
       try {
         const r = await send(() => writeCourt(me, court, "answerPromise", [id, b, o]));

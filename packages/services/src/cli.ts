@@ -20,6 +20,7 @@ import {
   signinText,
   signText,
   stateDigest,
+  takeoverText,
   transferText,
   verifyReceipt,
   ZERO_ADDRESS,
@@ -27,7 +28,7 @@ import {
 import type { AccountProof, Address, Hex, Opening, Payment } from "@exitgov/core";
 import { deployAdjudicator, deployGovernor, publicClient, read, write, writeCourt } from "./chain.js";
 import type { GovernorConfig } from "./chain.js";
-import { DEPLOYMENT, deploymentFile, diana, loadDeployment, STATE_DIR } from "./config.js";
+import { basePort, DEPLOYMENT, deploymentFile, diana, loadDeployment, operatorApis, operators, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
 import { lyingBatch } from "./drill.js";
 import type { DrillKind } from "./drill.js";
@@ -52,6 +53,7 @@ const PARAMS = {
     revealWindow: 1800n,
     freezeDuration: 21600n,
     inclusionDelay: 600n,
+    takeoverDelay: 1800n,
     hatchDelay: 7200n,
     policyDelay: 86400n,
     answerWindow: 3600n,
@@ -66,6 +68,7 @@ const PARAMS = {
     revealWindow: 300n,
     freezeDuration: 600n,
     inclusionDelay: 120n,
+    takeoverDelay: 240n,
     hatchDelay: 600n,
     policyDelay: 300n,
     answerWindow: 180n,
@@ -87,8 +90,8 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   deploy [--drill]                deploy from the sequencer: main, or the drill deployment's short clocks
   info                            the deployed rollup: keys, escrow, budget, books, batches, queue
 
-  sequencer [port]                run the sequencer (default :8787)
-  watchtower <name> [port]        run a watchtower (default :8788)
+  sequencer [name] [port]         run an operator's sequencer: active, or standing by to take over
+  watchtower <name> [port] [--standby]   run a watchtower; --standby also runs its standby sequencer
   deposit <from> <QOR> [for <to>] deposit for yourself or another account; only the operators see for whom
   transfer <from> <to> <QOR> [--ref <text>]   sign a payment and send it to the sequencer; prints its promise
   exit <name> <to> <QOR>          sign an exit to any address and send it to the sequencer
@@ -96,27 +99,30 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   freeze|unfreeze|cancel <guardian> <account> a guardian's action on the account it guards
   force <kind> <from> <to> [QOR]  sign any transaction and have a watchtower queue it on chain
   claim-promise <claimant> <file> claim a promise the sequencer broke (the file transfer saved)
-  settle-promise <claimant> <id>  pay a claimed promise nobody answered, from the bond
+  settle-promise <claimant> <id>  pay a claimed promise nobody answered, from its signer's bond
   attest <signer> <batch>         vouch for a batch (a watcher or the auditor)
   claim <batch> <index>           queue a final payout (the watchtowers do this themselves)
   process [steps]                 pay queued claims from the budget
-  bond <QOR>                      top up the sequencer's bond
+  bond <payer> <operator> <QOR>   add to an operator's bond
+  takeover <operator>             take over as sequencer, once the active one is silent or unbonded
+  withdraw-bond <operator>        pay a replaced operator its bond, once nothing it signed can cost it
   alarm <watcher> <batch> <reason 1|2|3>   freeze payouts with a signed alarm
   resume                          lift the freeze with both watchers' signatures
   hatch                           open the escape hatch, once it is due
   hatch-exit <name>               queue an account's hatch exit (proof from a watchtower)
   refund <inbox index>            queue the refund of a deposit no batch consumed
-  drill mint <from> <to> <QOR>    the real sequencer key signs a transfer batch that also credits it 3 QOR
-  drill redirect <from> <to> <QOR>  the real sequencer key signs an exit whose payout goes to itself
+  drill mint <from> <to> <QOR>    the active sequencer's real key signs a transfer batch that also credits it 3 QOR
+  drill redirect <from> <to> <QOR>  the active sequencer's real key signs an exit whose payout goes to itself
   drill books <from> <to> <QOR>   the mint, with totals that do not balance: the contract refuses it unsent
-  drill cap <from> <to> <QOR>     the real sequencer key signs a transfer past the sender's spending cap
+  drill cap <from> <to> <QOR>     the active sequencer's real key signs a transfer past the sender's spending cap
   receipt <name> <batch> <file>   write an account receipt (balance and rules in a batch)
   payout-receipt <batch> <index> <file>  write a payout receipt
   payment-receipt <tx hash> <reference> <file>  write a proof of payment (payer or payee)
   verify <file>                   check a receipt against the chain
 
   Names stand for our accounts; <to> may also be a 0x address.
-  SEQUENCER and WATCHTOWER set the service URLs (default http://localhost:8787 and :8788).`;
+  SEQUENCER and WATCHTOWER set the service URLs (default: the active operator's sequencer API, and
+  the first watchtower one port above the deployment's base port).`;
 
 async function main(argv: string[]) {
   const [cmd, ...args] = argv;
@@ -192,7 +198,7 @@ async function main(argv: string[]) {
       const kemKeys = await Promise.all([seq!.evm, ...watchers, auditor!.evm].map(async (a) => bytesToHex(await registryKemKey(a))));
       const record: Deployment = {
         network: diana.chainId,
-        version: 3,
+        version: 4,
         rollup: g.address,
         adjudicator: adjudicator.address,
         promiseCourt: ((await read(g.address, "promiseCourt")) as Address).toLowerCase() as Address,
@@ -217,8 +223,9 @@ async function main(argv: string[]) {
         const bound = await read(d.rollup, "keyHash", [a.evm]);
         console.log(`${name.padEnd(10)} bound key ${bound === keccak256(bytesToHex(a.pq.publicKey)) ? "matches" : "DIFFERS FROM"} our ML-DSA-87 key`);
       }
-      const [bond, escrow, batches, attested, inbox, inboxEnd, claims, head, frozenUntil, budget, totals, hatchOpen] = await Promise.all([
-        read(d.rollup, "bond"),
+      const [active, era, escrow, batches, attested, inbox, inboxEnd, claims, head, frozenUntil, budget, hatchOpen] = await Promise.all([
+        read(d.rollup, "sequencer"),
+        read(d.rollup, "era"),
         read(d.rollup, "escrow"),
         read(d.rollup, "batchCount"),
         read(d.rollup, "attestedCount"),
@@ -228,22 +235,31 @@ async function main(argv: string[]) {
         read(d.rollup, "queueHead"),
         read(d.rollup, "frozenUntil"),
         read(d.rollup, "budgetNow"),
-        read(d.rollup, "headTotals"),
         read(d.rollup, "hatchOpen"),
       ]);
       const [available, capacity, perHour] = budget as readonly [bigint, bigint, bigint];
-      const [supply, exited] = totals as readonly [bigint, bigint];
+      const last = (batches as bigint) > 0n ? ((await read(d.rollup, "getBatch", [(batches as bigint) - 1n])) as { supply: bigint; exited: bigint }) : null;
+      const [supply, exited] = [last?.supply ?? 0n, last?.exited ?? 0n];
       const frozen = Number(frozenUntil) * 1000 > Date.now();
-      console.log(`bond ${formatEther(bond as bigint)} QOR, escrow ${formatEther(escrow as bigint)} QOR`);
+      const bonds = await Promise.all(operators(d).map(async (o) => `${o}${(o as string) === (active as string).toLowerCase() ? " (active)" : ""} ${formatEther((await read(d.rollup, "bondOf", [o])) as bigint)} QOR`));
+      console.log(`sequencer era ${era}; operators and bonds: ${bonds.join(", ")}`);
+      console.log(`escrow ${formatEther(escrow as bigint)} QOR`);
       console.log(`books: ${formatEther(supply)} QOR in accounts + ${formatEther(exited)} QOR sent out = ${formatEther(supply + exited)} QOR deposited`);
       console.log(`budget ${formatEther(available)} of ${formatEther(capacity)} QOR, refill ${formatEther(perHour)} QOR an hour${frozen ? `, FROZEN until ${new Date(Number(frozenUntil) * 1000).toISOString()}` : ""}`);
       console.log(`batches ${batches} (${attested} attested), inbox ${inboxEnd} of ${inbox} consumed, claims ${claims} (next to pay: ${head})${hatchOpen ? ", HATCH OPEN" : ""}`);
       return;
     }
-    case "sequencer":
-      return runSequencer(Number(args[0] ?? 8787), 10_000);
-    case "watchtower":
-      return runWatchtower(need(args[0], "name"), Number(args[1] ?? 8788), 3_000);
+    case "sequencer": {
+      const name = args[0] ?? "sequencer";
+      const port = args[1] ? Number(args[1]) : operatorPort(loadDeployment(), (await loadActor(name)).evm);
+      return runSequencer(name, port, 10_000);
+    }
+    case "watchtower": {
+      const name = need(args[0], "name");
+      const port = args[1] && !args[1].startsWith("--") ? Number(args[1]) : basePort() + 1;
+      const standby = args.includes("--standby") ? operatorPort(loadDeployment(), (await loadActor(name)).evm) : undefined;
+      return runWatchtower(name, port, 3_000, standby);
+    }
     case "deposit": {
       const d = loadDeployment();
       const a = await loadActor(need(args[0], "from"));
@@ -263,11 +279,11 @@ async function main(argv: string[]) {
       const to = await address(need(args[1], "to"));
       const amount = toWei(need(args[2], "QOR"));
       const reference = flag("--ref") ?? "";
-      const nonce = await nextNonce(SEQUENCER, d, from, "pending");
+      const nonce = await nextNonce(await sequencerApi(d), d, from, "pending");
       const ref = referenceHash(reference);
       const text = cmd === "transfer" ? transferText(d.rollup, from.evm, to, amount, nonce, ref) : exitText(d.rollup, from.evm, to, amount, nonce);
       const signature = signText(from.pq, diana.chainId, text);
-      const res = await api(SEQUENCER, "/tx", { kind: cmd, from: from.evm, to, amount: amount.toString(), nonce: nonce.toString(), ref, signature });
+      const res = await api(await sequencerApi(d), "/tx", { kind: cmd, from: from.evm, to, amount: amount.toString(), nonce: nonce.toString(), ref, signature });
       console.log(`signed and queued (position ${res.position}):\n${text}`);
       if (res.promise) {
         const file = `${STATE_DIR}/promises/${res.promise.txHash}.json`;
@@ -282,10 +298,10 @@ async function main(argv: string[]) {
       const from = await loadActor(need(args[0], "name"));
       const cap = toWei(need(args[1], "cap QOR"));
       const guardian = need(args[2], "guardian|none") === "none" ? ZERO_ADDRESS : await address(args[2]!);
-      const nonce = await nextNonce(SEQUENCER, d, from, "pending");
+      const nonce = await nextNonce(await sequencerApi(d), d, from, "pending");
       const text = policyText(d.rollup, from.evm, cap, guardian, nonce);
       const signature = signText(from.pq, diana.chainId, text);
-      await api(SEQUENCER, "/tx", { kind: "policy", from: from.evm, to: guardian, amount: cap.toString(), nonce: nonce.toString(), signature });
+      await api(await sequencerApi(d), "/tx", { kind: "policy", from: from.evm, to: guardian, amount: cap.toString(), nonce: nonce.toString(), signature });
       console.log(`signed and queued:\n${text}`);
       return;
     }
@@ -296,10 +312,10 @@ async function main(argv: string[]) {
       const guardian = await loadActor(need(args[0], "guardian"));
       const account = await address(need(args[1], "account"));
       const kind = cmd === "freeze" ? KIND_FREEZE : cmd === "unfreeze" ? KIND_UNFREEZE : KIND_CANCEL;
-      const nonce = await nextNonce(SEQUENCER, d, guardian, "pending");
+      const nonce = await nextNonce(await sequencerApi(d), d, guardian, "pending");
       const text = guardText(d.rollup, kind, guardian.evm, account, nonce);
       const signature = signText(guardian.pq, diana.chainId, text);
-      await api(SEQUENCER, "/tx", { kind: cmd, from: guardian.evm, to: account, amount: "0", nonce: nonce.toString(), signature });
+      await api(await sequencerApi(d), "/tx", { kind: cmd, from: guardian.evm, to: account, amount: "0", nonce: nonce.toString(), signature });
       console.log(`signed and queued:\n${text}`);
       return;
     }
@@ -329,8 +345,17 @@ async function main(argv: string[]) {
     case "claim-promise": {
       const d = loadDeployment();
       const claimant = await loadActor(need(args[0], "claimant"));
-      const p = JSON.parse(readFileSync(need(args[1], "file"), "utf8")) as { txHash: Hex; to: Address; amount: string; batch: string; by: string; signature: Hex; pubkey: Hex };
-      const r = await writeCourt(claimant, d.promiseCourt!, "claimPromise", [p.txHash, p.to, BigInt(p.amount), BigInt(p.batch), BigInt(p.by), p.pubkey, p.signature]);
+      const p = JSON.parse(readFileSync(need(args[1], "file"), "utf8")) as {
+        sequencer: Address;
+        txHash: Hex;
+        to: Address;
+        amount: string;
+        batch: string;
+        by: string;
+        signature: Hex;
+        pubkey: Hex;
+      };
+      const r = await writeCourt(claimant, d.promiseCourt!, "claimPromise", [p.sequencer, p.txHash, p.to, BigInt(p.amount), BigInt(p.batch), BigInt(p.by), p.pubkey, p.signature]);
       console.log(`claimed the promise for ${p.txHash}: ${r.transactionHash}`);
       return;
     }
@@ -363,8 +388,26 @@ async function main(argv: string[]) {
       return;
     }
     case "bond": {
-      const r = await write(await loadActor("sequencer"), loadDeployment().rollup, "postBond", [], toWei(need(args[0], "QOR")));
-      console.log(`bond posted: ${r.transactionHash}`);
+      const d = loadDeployment();
+      const [payer, operator] = await Promise.all([loadActor(need(args[0], "payer")), address(need(args[1], "operator"))]);
+      const r = await write(payer, d.rollup, "postBond", [operator], toWei(need(args[2], "QOR")));
+      console.log(`bond posted for ${operator}: ${formatEther((await read(d.rollup, "bondOf", [operator])) as bigint)} QOR. ${r.transactionHash}`);
+      return;
+    }
+    case "takeover": {
+      const d = loadDeployment();
+      const op = await loadActor(need(args[0], "operator"));
+      const era = (await read(d.rollup, "era")) as bigint;
+      const signature = signText(op.pq, diana.chainId, takeoverText(d.rollup, op.evm, era));
+      const r = await write(op, d.rollup, "takeOver", [op.evm, bytesToHex(op.pq.publicKey), signature]);
+      console.log(`${op.name} is the sequencer from era ${era + 1n}: ${r.transactionHash}`);
+      return;
+    }
+    case "withdraw-bond": {
+      const d = loadDeployment();
+      const op = await address(need(args[0], "operator"));
+      const r = await write(await loadActor("sequencer"), d.rollup, "withdrawBond", [op]);
+      console.log(`paid ${op} its bond: ${r.transactionHash}`);
       return;
     }
     case "alarm": {
@@ -411,8 +454,8 @@ async function main(argv: string[]) {
       const d = loadDeployment();
       const kind = need(args[0], "mint|redirect|books|cap") as DrillKind;
       if (!["mint", "redirect", "books", "cap"].includes(kind)) throw new Error(`no drill named ${kind}\n\n${usage}`);
-      const [seq, from] = await Promise.all([loadActor("sequencer"), loadActor(need(args[1], "from"))]);
-      const res = await lyingBatch(d, seq, from, kind, await address(need(args[2], "to")), toWei(need(args[3], "QOR")));
+      const [seq, from] = await Promise.all([activeActor(d), loadActor(need(args[1], "from"))]);
+      const res = await lyingBatch(d, seq.name, seq, from, kind, await address(need(args[2], "to")), toWei(need(args[3], "QOR")));
       console.log(`lying batch ${res.index} submitted in block ${res.receipt.blockNumber}: ${res.receipt.transactionHash}`);
       if (kind === "mint") console.log(`honest state ${stateDigest(res.honest.post)}\nclaimed state ${stateDigest(res.lie.post)} (credits the sequencer 3 QOR; the totals still balance)`);
       else if (kind === "redirect") console.log(`the exit names ${res.honest.payTo}; the batch pays ${res.lie.payTo}`);
@@ -469,8 +512,32 @@ async function main(argv: string[]) {
   }
 }
 
-const SEQUENCER = process.env.SEQUENCER ?? "http://localhost:8787";
-const WATCHTOWER = process.env.WATCHTOWER ?? "http://localhost:8788";
+const WATCHTOWER = process.env.WATCHTOWER ?? `http://localhost:${basePort() + 1}`;
+
+/** The active sequencer's API: the operator the contract names now. */
+async function sequencerApi(d: Deployment): Promise<string> {
+  if (process.env.SEQUENCER) return process.env.SEQUENCER;
+  const active = ((await read(d.rollup, "sequencer")) as Address).toLowerCase();
+  const url = operatorApis(d).get(active);
+  if (!url) throw new Error(`no API known for the active sequencer ${active}; set SEQUENCER`);
+  return url;
+}
+
+function operatorPort(d: Deployment, operator: Address): number {
+  const url = operatorApis(d).get(operator.toLowerCase());
+  if (!url) throw new Error(`${operator} is not an operator of ${DEPLOYMENT}`);
+  return Number(new URL(url).port);
+}
+
+/** Our key for the operator the contract names as the sequencer now. */
+async function activeActor(d: Deployment): Promise<Actor> {
+  const active = ((await read(d.rollup, "sequencer")) as Address).toLowerCase();
+  for (const name of keyNames()) {
+    const a = await loadActor(name);
+    if (a.evm === active) return a;
+  }
+  throw new Error(`the active sequencer ${active} is not one of our keys`);
+}
 
 /** One of our account names, or a 0x address. */
 async function address(nameOrAddress: string): Promise<Address> {

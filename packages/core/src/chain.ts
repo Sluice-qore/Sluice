@@ -34,7 +34,7 @@ export interface SubmittedBatch {
 
 /** Every submitBatch call from `fromBlock` on, in order, decoded from its calldata. */
 export async function submittedBatches(client: PublicClient, rollup: Address, fromBlock: bigint): Promise<SubmittedBatch[]> {
-  const logs = await getLogsChunked(client, rollup, fromBlock, await client.getBlockNumber());
+  const logs = await getLogsChunked(client, rollup, fromBlock, await client.getBlockNumber({ cacheTime: 0 }));
   const events = parseEventLogs({ abi: exitGovernorAbi, logs, eventName: "BatchSubmitted" });
   const out: SubmittedBatch[] = [];
   for (const ev of events) {

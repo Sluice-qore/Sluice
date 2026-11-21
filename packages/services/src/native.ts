@@ -123,6 +123,9 @@ export async function ensureWindow(actor: Actor, maxValueUqor: bigint, targets: 
   return openWindow(actor, maxValueUqor, targets);
 }
 
+/** The value cap of every service's EVM window. Services send no value, but one account's services share a window. */
+export const WINDOW_UQOR = 20_000_000n;
+
 /**
  * Sends a service's transactions one at a time, each inside a live window. Two in flight would
  * read the same nonce, and opening a window advances it.

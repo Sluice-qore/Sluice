@@ -7,11 +7,11 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 export const KEYS_DIR = resolve(ROOT, ".keys");
 
 /**
- * Which deployment the commands act on: a file in deployments/. "diana-v3" is the main version 3
- * deployment and "diana-v3-drill" its short-fused twin; "diana-v2" and "diana-drill" are version 2,
- * and "diana" version 1.
+ * Which deployment the commands act on: a file in deployments/. "diana-v4" is the main version 4
+ * deployment and "diana-v4-drill" its short-fused twin; "diana-v3" and "diana-v3-drill" are
+ * version 3, "diana-v2" and "diana-drill" version 2, and "diana" version 1.
  */
-export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v3";
+export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v4";
 export const STATE_DIR = resolve(ROOT, ".state", DEPLOYMENT);
 
 export interface Network {
@@ -46,12 +46,33 @@ export interface Deployment {
   /** Version 3: the promise court the governor created. */
   promiseCourt?: Address;
   /**
-   * Version 3: the ML-KEM-1024 keys a deposit's opening is sealed to (the sequencer's, the
-   * watchers' and the auditor's), copied from the registry at deployment so the page can seal
-   * without QoreChain's REST API, which browsers cannot call.
+   * Version 3: the ML-KEM-1024 keys deposits and, from version 4, batches are sealed to (the first
+   * sequencer's, the watchers' and the auditor's), copied from the registry at deployment so the
+   * page can seal without QoreChain's REST API, which browsers cannot call.
    */
   kemKeys?: Hex[];
 }
+
+/** Where each deployment's services listen by default; main and drill must not share ports. */
+const BASE_PORTS: Record<string, number> = { "diana-v4": 8787, "diana-v4-drill": 8797, "diana-v3": 8787, "diana-v3-drill": 8797 };
+export const basePort = () => BASE_PORTS[DEPLOYMENT] ?? 8787;
+
+/**
+ * Each operator's sequencer API: the first sequencer's on the base port, each watcher's three and
+ * four above it (its watchtower is one and two above). OPERATOR_APIS=<address>=<url>,... overrides.
+ */
+export function operatorApis(d: Deployment): Map<string, string> {
+  const given = (process.env.OPERATOR_APIS ?? "").split(",").filter(Boolean);
+  if (given.length > 0) return new Map(given.map((x) => x.split("=") as [string, string]).map(([a, u]) => [a.toLowerCase(), u]));
+  const base = basePort();
+  return new Map([
+    [d.sequencer.toLowerCase(), `http://localhost:${base}`],
+    ...d.watchers.map((w, i): [string, string] => [w.toLowerCase(), `http://localhost:${base + 3 + i}`]),
+  ]);
+}
+
+/** The operators in a fixed order: the first sequencer, then the watchers as the deployment lists them. */
+export const operators = (d: Deployment): Address[] => [d.sequencer, ...d.watchers].map((a) => a.toLowerCase() as Address);
 
 export const deploymentFile = (name = DEPLOYMENT) => resolve(ROOT, "deployments", `${name}.json`);
 
