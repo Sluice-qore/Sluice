@@ -2,9 +2,9 @@ import { renderBoard } from "./board.js";
 import { config, deploymentName, rollup } from "./config.js";
 import { syncEvents } from "./events.js";
 import { esc } from "./format.js";
-import { checkFile, checkPayout, download } from "./receipt.js";
+import { checkFile, checkPayment, checkPayout, download } from "./receipt.js";
 import { renderTimeline } from "./timeline.js";
-import { connect, deposit, force, refresh, send } from "./wallet.js";
+import { connect, deposit, exit, force, pay, refresh, requestLink, setPolicy } from "./wallet.js";
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const input = (id: string) => $<HTMLInputElement>(id);
@@ -21,9 +21,21 @@ Promise.all([rollup.read.challengePeriod(), rollup.read.slowPeriod()]).then(([fa
   $("fast").textContent = span(fast);
   $("slow").textContent = span(slow);
 });
-if (deploymentName === "diana-drill") {
+if (deploymentName === "diana-v3-drill") {
   $("timeline-note").textContent =
-    "Every event the contract has emitted, newest first. This deployment runs every clock in minutes, for drills: the sequencer's real key signs batches that lie, and the watchers have to catch them.";
+    "Every event the contract and its promise court have emitted, newest first. This deployment runs every clock in minutes, for drills: the sequencer's real key signs batches that lie, breaks a promise, and the watchers have to catch it.";
+}
+
+// A payment request link: ?pay=<payee>&amount=<QOR>&ref=<text>
+const request = new URLSearchParams(location.search);
+if (request.get("pay")) {
+  input("s-to").value = request.get("pay")!;
+  input("s-amount").value = request.get("amount") ?? "";
+  input("s-ref").value = request.get("ref") ?? "";
+  $("pay-note").insertAdjacentHTML(
+    "afterbegin",
+    `<b>A payment request: ${esc(request.get("amount") ?? "")} QOR to ${esc(request.get("pay")!)}${request.get("ref") ? ` for “${esc(request.get("ref")!)}”` : ""}. Connect QoreX and sign below.</b> `,
+  );
 }
 
 /** Prefills the receipt form with the newest claimed payout. */
@@ -65,6 +77,15 @@ $("receipt-form").addEventListener("submit", async (ev) => {
   }
 });
 $("r-download").addEventListener("click", download);
+$("payment-form").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  try {
+    const ok = await checkPayment($("receipt"), input("p-tx").value.trim() as `0x${string}`, input("p-ref").value, input("r-tamper").checked);
+    $<HTMLButtonElement>("r-download").disabled = !ok;
+  } catch (e) {
+    fail($("receipt"), e);
+  }
+});
 input("r-file").addEventListener("change", async () => {
   const file = input("r-file").files?.[0];
   if (!file) return;
@@ -98,9 +119,11 @@ const action = (form: string, fn: (out: HTMLElement) => Promise<void>) =>
       out.insertAdjacentHTML("beforeend", `<p class="bad">${esc((e as Error).message)}</p>`);
     }
   });
-action("deposit-form", (out) => deposit(input("d-amount").value, out));
-action("send-form", (out) => send("transfer", input("s-to").value, input("s-amount").value, out));
-action("exit-form", (out) => send("exit", input("e-to").value, input("e-amount").value, out));
+action("deposit-form", (out) => deposit(input("d-amount").value, input("d-for").value, out));
+action("request-form", async (out) => requestLink(input("q-amount").value, input("q-ref").value, out));
+action("send-form", (out) => pay(input("s-to").value, input("s-amount").value, input("s-ref").value, out));
+action("exit-form", (out) => exit(input("e-to").value, input("e-amount").value, out));
+action("policy-form", (out) => setPolicy(input("g-cap").value, input("g-guardian").value, out));
 action("force-form", (out) => force(input("f-to").value, input("f-amount").value, out));
 
 loadBoard();

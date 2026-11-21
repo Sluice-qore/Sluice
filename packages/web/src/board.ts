@@ -83,7 +83,7 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
     <ul class="facts">
       <li>${batchCount} live batches, ${attested} vouched for; latest final: ${latestFinal >= 0n ? `batch ${latestFinal}` : "none yet"}${note ? `; ${esc(note)}` : ""}</li>
       <li>Inbox: ${inboxEnd} of ${inboxLength} deposits and forced exits taken into batches${waiting > 0n ? `, ${waiting} waiting` : ""}. ${inboxNote}</li>
-      <li>${claimCount} payouts claimed, ${queueHead} fully paid; sequencer bond ${qor(bond)}</li>
+      <li>${claimCount} payouts claimed, ${queueHead} fully paid. Sequencer bond ${qor(bond)}: lost to a fraud proof, and it pays any promise the sequencer breaks</li>
       <li>block ${block.number}, read just now from <code>${esc(config.evmRpc)}</code></li>
     </ul>
     <ul class="facts">${watchers.join("")}</ul>`;

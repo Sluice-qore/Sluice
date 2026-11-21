@@ -98,3 +98,7 @@ footer { padding-bottom: 40px; color: var(--muted); font-size: 14px; }
   .timeline li { grid-template-columns: 1fr; gap: 2px; }
   input[size] { width: 100%; }
 }
+.request { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; margin: 12px 0; }
+.request .qr { width: 168px; height: 168px; background: #fff; padding: 4px; border-radius: 6px; flex: none; }
+.request .qr svg { width: 100%; height: 100%; }
+.request a { word-break: break-all; }

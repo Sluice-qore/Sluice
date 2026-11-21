@@ -3,6 +3,8 @@ import { blockTime, syncEvents } from "./events.js";
 import type { ContractEvent } from "./events.js";
 import { ALARM, ago, esc, FRAUD, qor, utc, who } from "./format.js";
 
+const KIND_NAMES: Record<number, string> = { 2: "transfer", 3: "exit", 5: "policy change", 6: "freeze", 7: "unfreeze", 8: "cancellation" };
+
 const plural = (n: bigint | number, word: string) => `${n} ${word}${BigInt(n) === 1n ? "" : "s"}`;
 
 function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: string; tone?: string } | null {
@@ -10,11 +12,13 @@ function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: 
     case "KeyBound":
       return { text: `${esc(who(ev.args.account))}'s ML-DSA-87 key bound: the contract now holds its hash, ${esc(ev.args.keyHash.slice(0, 12))}…` };
     case "DepositQueued":
-      return { text: `Deposit of ${qor(ev.args.amount)} from ${esc(who(ev.args.account))}, inbox entry ${ev.args.inboxIndex}` };
-    case "ForcedExitQueued":
+      return {
+        text: `Deposit of ${qor(ev.args.amount)} from ${esc(who(ev.args.depositor))}, inbox entry ${ev.args.inboxIndex}. For whom is sealed to the operators; the public sees only a commitment`,
+      };
+    case "ForcedTxQueued":
       return {
         tone: "warn",
-        text: `Forced exit queued on chain, past the sequencer: ${esc(who(ev.args.account))}'s signed exit of ${qor(ev.args.amount)}, inbox entry ${ev.args.inboxIndex}. The next batches must take it`,
+        text: `${esc(who(ev.args.from))}'s signed ${KIND_NAMES[ev.args.kind] ?? "transaction"} queued on chain, past the sequencer, as inbox entry ${ev.args.inboxIndex}. The next batches must take it`,
       };
     case "BondPosted":
       return { text: `${esc(who(ev.args.from))} bonded ${qor(ev.args.amount)}; the bond is now ${qor(ev.args.bond)}` };
@@ -60,6 +64,17 @@ function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: 
       return { tone: "ok", text: `Hatch exit queued for ${esc(who(ev.args.account))} as payout ${ev.args.claimId}` };
     case "DepositRefunded":
       return { tone: "ok", text: `Deposit ${ev.args.inboxIndex}, which no batch took, refunded as payout ${ev.args.claimId}` };
+    case "PromisePaid":
+      return { tone: "bad", text: `A broken promise paid from the sequencer's bond: ${qor(ev.args.amount)} to ${esc(who(ev.args.to))}, payout ${ev.args.claimId}` };
+    case "PromiseClaimed":
+      return {
+        tone: "warn",
+        text: `A claim that the sequencer broke its promise to include a ${qor(ev.args.amount)} payment to ${esc(who(ev.args.to))} by batch ${ev.args.batchIndex}. Anyone may answer it until ${utc(Number(ev.args.deadline))}`,
+      };
+    case "PromiseKept":
+      return { tone: "ok", text: `The claim was answered: the promised payment is in batch ${ev.args.batchIndex}, so the bond pays nothing` };
+    case "PromiseBroken":
+      return { tone: "bad", text: `Nobody showed the promise was kept: ${qor(ev.args.paid)} queued from the bond as payout ${ev.args.claimId}` };
     default:
       return null;
   }

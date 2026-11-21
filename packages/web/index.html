@@ -4,20 +4,22 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Exit Governor</title>
-    <meta name="description" content="A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react." />
+    <meta name="description" content="A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react, and whose accounts a stolen key cannot empty." />
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232f4da8'/%3E%3Cpath d='M4 8h8M9 5l3 3-3 3' stroke='white' stroke-width='1.6' fill='none'/%3E%3C/svg%3E" />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
     <header>
       <h1>Exit Governor</h1>
-      <p class="lede">A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react.</p>
+      <p class="lede">A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react, and whose accounts a stolen key cannot empty.</p>
       <p class="sub">
-        Batches need the sequencer's ML-DSA-87 signature and books that balance. Anyone can prove a batch wrong. A batch
-        a watcher vouches for is final after <span id="fast">its challenge window</span>, and one nobody vouches for
-        waits <span id="slow">longer</span>. Exits leave through a budget a
-        watcher can freeze. If the sequencer ignores you, force your exit on chain; if it stops, anyone can open the
-        escape hatch. Live on QoreChain testnet: everything below is read from the chain when the page loads.
+        Batches need the sequencer's ML-DSA-87 signature and books that balance, and anyone can prove a batch wrong. A
+        batch a watcher vouches for is final after <span id="fast">its challenge window</span>; one nobody vouches for
+        waits <span id="slow">longer</span>. Exits leave through a budget a watcher can freeze. Each account can set a
+        spending cap and a guardian who can freeze it. Deposits name their recipient only to the operators. A payment
+        comes with the sequencer's promise to include it, backed by its bond. If the sequencer ignores you, force any
+        transaction on chain; if it stops, anyone can open the escape hatch. Live on QoreChain testnet: everything below
+        is read from the chain when the page loads.
       </p>
       <p class="sub">Deployment <b id="deployment"></b>, contract <code id="rollup"></code>. <span id="switch"></span></p>
     </header>
@@ -30,18 +32,17 @@
 
       <section>
         <h2>What happened</h2>
-        <p class="note" id="timeline-note">Every event the contract has emitted, newest first.</p>
+        <p class="note" id="timeline-note">Every event the contract and its promise court have emitted, newest first.</p>
         <div id="timeline"><p>Reading events…</p></div>
       </section>
 
       <section>
-        <h2>Check a payout receipt</h2>
+        <h2>Check a receipt</h2>
         <p class="note">
           A payout receipt says one exit is settled: transition <i>n</i> of batch <i>b</i> pays this amount to this
           address. This page rebuilds the signed batch text, checks the sequencer's ML-DSA-87 signature in your browser,
           asks the chain whether that key is the one the contract bound and whether the batch is final, and checks the
-          transition against the batch's root. It does not show who sent the exit; only the account itself can see its
-          balance, after signing in.
+          transition against the batch's root.
         </p>
         <form id="receipt-form" class="row">
           <label>Batch <input id="r-batch" size="4" /></label>
@@ -52,6 +53,17 @@
           <label class="file">or a receipt file <input type="file" id="r-file" accept="application/json" /></label>
         </form>
         <p class="note">Prefilled with the newest claimed payout. Any exit in a batch works.</p>
+
+        <h3>Proof of payment</h3>
+        <p class="note">
+          Shows that a payer signed “pay this amount to this payee for this reference” with its bound ML-DSA-87 key, and
+          that the payment is in a final batch. The payer and the payee hold the transaction hash; nobody else can ask.
+        </p>
+        <form id="payment-form" class="row">
+          <label>Transaction <input id="p-tx" size="44" placeholder="0x…" /></label>
+          <label>Reference <input id="p-ref" size="16" placeholder="invoice 7" /></label>
+          <button>Check</button>
+        </form>
         <div id="receipt"></div>
       </section>
 
@@ -59,27 +71,41 @@
         <h2>Use it with QoreX</h2>
         <p class="note">
           Your rollup account is your QoreChain account. Connecting signs you in with the account's ML-DSA-87 key, once,
-          so the services show your balance to you and nobody else. QoreX signs every transfer and exit: you see the exact
-          text before you approve it, and the contract checks the same bytes if anyone challenges the batch.
+          so the services show your balance to you and nobody else. QoreX signs every transaction: you see the exact text
+          before you approve it, and the contract checks the same bytes if anyone challenges the batch.
         </p>
         <div class="row"><button id="connect">Connect QoreX</button></div>
         <div id="wallet"></div>
 
         <h3>Deposit</h3>
         <p class="note">
-          A deposit is an EVM transaction, so it goes through an EVM wallet that holds the same account, such as
-          MetaMask, while the account has an EVM window open. Open one in QoreX or the QoreChain Dashboard.
+          For yourself or anyone. The recipient is sealed with ML-KEM-1024 to the sequencer, the watchers and the
+          auditor; the chain shows who deposited how much, not for whom. A deposit is an EVM transaction, so it goes
+          through an EVM wallet that holds the same account, such as MetaMask, while the account has an EVM window open.
         </p>
         <form id="deposit-form" class="row">
           <label>Amount <input id="d-amount" size="8" placeholder="QOR" /></label>
+          <label>For <input id="d-for" size="44" placeholder="0x… (empty: this account)" /></label>
           <button>Deposit</button>
         </form>
 
-        <h3>Send</h3>
+        <h3>Request a payment</h3>
+        <form id="request-form" class="row">
+          <label>Amount <input id="q-amount" size="8" placeholder="QOR" /></label>
+          <label>Reference <input id="q-ref" size="16" placeholder="invoice 7" /></label>
+          <button>Make a link</button>
+        </form>
+
+        <h3 id="pay">Pay</h3>
+        <p class="note" id="pay-note">
+          The sequencer answers with a promise, signed with its ML-DSA-87 key, to include the payment within two minutes.
+          If it does not, anyone holding the promise can claim it, and the sequencer's bond pays the payee.
+        </p>
         <form id="send-form" class="row">
           <label>To <input id="s-to" size="44" placeholder="0x…" /></label>
           <label>Amount <input id="s-amount" size="8" placeholder="QOR" /></label>
-          <button>Sign and send</button>
+          <label>Reference <input id="s-ref" size="16" placeholder="optional" /></label>
+          <button>Sign and pay</button>
         </form>
 
         <h3>Exit</h3>
@@ -91,6 +117,19 @@
           <label>To <input id="e-to" size="44" placeholder="0x… (empty: this account)" /></label>
           <label>Amount <input id="e-amount" size="8" placeholder="QOR" /></label>
           <button>Sign exit</button>
+        </form>
+
+        <h3>Guard your account</h3>
+        <p class="note">
+          A cap limits what can leave per hour, by payments and exits together. A guardian, another account or a second
+          device, can freeze this account at once but never spend from it. Lowering the cap or naming a first guardian
+          takes effect at once; raising or removing the cap, or changing the guardian, waits a day (minutes on the drill
+          deployment), and the guardian can cancel it meanwhile. A stolen key can then take at most one hour's cap.
+        </p>
+        <form id="policy-form" class="row">
+          <label>Cap per hour <input id="g-cap" size="8" placeholder="QOR (0: none)" /></label>
+          <label>Guardian <input id="g-guardian" size="44" placeholder="0x… (empty: none)" /></label>
+          <button>Sign</button>
         </form>
 
         <h3>Force an exit</h3>

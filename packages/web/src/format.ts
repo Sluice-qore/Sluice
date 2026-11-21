@@ -39,8 +39,8 @@ export function utc(unixSeconds: number): string {
 }
 
 export const FRAUD: Record<number, string> = {
-  1: "an invalid transaction",
-  2: "a wrong state: an account balance or a total",
+  1: "an invalid transaction: a bad signature, an overspent cap, a frozen account or a deposit credited without its opening",
+  2: "a wrong state: an account, a total or a blind",
   3: "a bad first transition",
   4: "a bad last transition",
   5: "a broken chain of transitions",

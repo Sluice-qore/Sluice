@@ -13,7 +13,10 @@
   },
   "dependencies": {
     "@exitgov/core": "workspace:*",
+    "@noble/hashes": "2.4.0",
     "@qorechain/evm": "0.14.0",
+    "@qorechain/qoreseal": "0.1.0",
+    "uqr": "0.1.2",
     "viem": "2.57.16"
   },
   "devDependencies": {
