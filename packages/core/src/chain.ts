@@ -65,7 +65,7 @@ export interface Payment {
  * and its opening (a proof of payment).
  */
 export type Receipt = {
-  version: "exitgov-receipt-v3";
+  version: "exitgov-receipt-v4";
   chainId: string;
   evmChainId: number;
   rollup: Address;
@@ -89,14 +89,14 @@ export async function buildReceipt(
 ): Promise<Receipt> {
   const live = (await submittedBatches(client, args.rollup, args.deployBlock)).filter((x) => x.header.index === args.batch).at(-1);
   if (!live) throw new Error(`batch ${args.batch} was never submitted`);
-  const sequencer = (await client.readContract({ address: args.rollup, abi: exitGovernorAbi, functionName: "sequencer" })) as Address;
+  const batch = await client.readContract({ address: args.rollup, abi: exitGovernorAbi, functionName: "getBatch", args: [args.batch] });
   const base = {
-    version: "exitgov-receipt-v3" as const,
+    version: "exitgov-receipt-v4" as const,
     chainId: args.chainId,
     evmChainId: await client.getChainId(),
     rollup: args.rollup,
     batch: { ...live.header, submitTx: live.txHash, block: live.block },
-    sequencer: { address: sequencer.toLowerCase() as Address, pubkey: live.pubkey, signature: live.signature },
+    sequencer: { address: batch.signer.toLowerCase() as Address, pubkey: live.pubkey, signature: live.signature },
   };
   if ("account" in args) return { ...base, kind: "account", account: args.account };
   if ("payout" in args) return { ...base, kind: "payout", payout: args.payout };
@@ -127,29 +127,27 @@ export async function verifyReceipt(client: PublicClient, r: Receipt): Promise<C
     detail: "checked locally with @noble/post-quantum",
   });
 
-  const [bound, sequencer, count, evmChainId] = (await Promise.all([
-    read("keyHash", [r.sequencer.address]),
-    read("sequencer"),
-    read("batchCount"),
-    client.getChainId(),
-  ])) as [Hex, Address, bigint, number];
+  const [bound, count, evmChainId] = (await Promise.all([read("keyHash", [r.sequencer.address]), read("batchCount"), client.getChainId()])) as [
+    Hex,
+    bigint,
+    number,
+  ];
+  const b =
+    BigInt(h.index) < count ? await client.readContract({ address: r.rollup, abi: exitGovernorAbi, functionName: "getBatch", args: [BigInt(h.index)] }) : null;
   const sameChain = evmChainId === Number(r.evmChainId);
   out.push({
     id: "key",
-    name: "the key is the sequencer's bound key",
-    ok: sameChain && bound === keccak256(r.sequencer.pubkey) && sequencer.toLowerCase() === r.sequencer.address.toLowerCase(),
-    detail: sameChain ? `contract keyHash ${bound.slice(0, 18)}…` : `the receipt is for EVM chain ${r.evmChainId}, but this RPC serves ${evmChainId}`,
+    name: "the key is the bound key of the operator that signed the batch",
+    ok: sameChain && bound === keccak256(r.sequencer.pubkey) && b !== null && b.signer.toLowerCase() === r.sequencer.address.toLowerCase(),
+    detail: sameChain ? `${r.sequencer.address}, contract keyHash ${bound.slice(0, 18)}…` : `the receipt is for EVM chain ${r.evmChainId}, but this RPC serves ${evmChainId}`,
   });
 
-  let live = false;
-  if (BigInt(h.index) < count) {
-    const b = (await read("getBatch", [BigInt(h.index)])) as Record<string, Hex>;
-    live =
-      b.postState === stateDigest(headerState(h)) &&
-      b.transitionsRoot === h.transitionsRoot &&
-      b.dataHash === h.dataHash &&
-      b.plaintextHash === h.plaintextHash;
-  }
+  const live =
+    b !== null &&
+    b.postState === stateDigest(headerState(h)) &&
+    b.transitionsRoot === h.transitionsRoot &&
+    b.dataHash === h.dataHash &&
+    b.plaintextHash === h.plaintextHash;
   out.push({ id: "live", name: "the batch is live and unchanged on chain", ok: live, detail: `batch ${h.index}; the chain holds ${count}` });
 
   const final = live && ((await read("isFinal", [BigInt(h.index)])) as boolean);

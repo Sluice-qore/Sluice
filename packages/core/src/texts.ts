@@ -103,16 +103,30 @@ export function vetoText(rollup: Address, watcher: Address, claimId: bigint): st
   return ["exitgov:veto:v1", `rollup:${addr(rollup)}`, `watcher:${addr(watcher)}`, `claim:${dec(claimId)}`].join("\n");
 }
 
+/** Signed by an operator to become the active sequencer in the given era (SPEC section 17). */
+export function takeoverText(rollup: Address, operator: Address, era: bigint): string {
+  return ["exitgov:takeover:v1", `rollup:${addr(rollup)}`, `operator:${addr(operator)}`, `era:${dec(era)}`].join("\n");
+}
+
 /** Signed by an account to read its own data from the services; not checked on chain. */
 export function signinText(rollup: Address, account: Address, expires: bigint): string {
   return ["exitgov:signin:v1", `rollup:${addr(rollup)}`, `account:${addr(account)}`, `expires:${dec(expires)}`].join("\n");
 }
 
-/** The sequencer's promise to include a transfer (SPEC section 14). */
-export function promiseText(rollup: Address, txHash: Hex, to: Address, amount: bigint, batchIndex: bigint, by: bigint): string {
+/** An operator's promise to include a transfer, backed by its bond (SPEC section 14). */
+export function promiseText(
+  rollup: Address,
+  sequencer: Address,
+  txHash: Hex,
+  to: Address,
+  amount: bigint,
+  batchIndex: bigint,
+  by: bigint,
+): string {
   return [
-    "exitgov:promise:v1",
+    "exitgov:promise:v2",
     `rollup:${addr(rollup)}`,
+    `sequencer:${addr(sequencer)}`,
     `tx:${b32(txHash)}`,
     `to:${addr(to)}`,
     `amount:${dec(amount)}`,

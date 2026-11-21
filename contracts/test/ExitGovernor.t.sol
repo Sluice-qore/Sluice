@@ -5,7 +5,7 @@ import {Adjudicator} from "../src/Adjudicator.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
 import {Governor} from "../src/governor/Governor.sol";
 import {PQKeys} from "../src/governor/PQKeys.sol";
-import {AccountProof, BatchHeader, Fraud, Opening, PlainTransition, StateOpening, TxBody} from "../src/Types.sol";
+import {AccountProof, Batch, BatchHeader, Fraud, Opening, PlainTransition, StateOpening, TxBody} from "../src/Types.sol";
 import {Hashing} from "../src/lib/Hashing.sol";
 import {PQC} from "../src/lib/PQC.sol";
 import {Texts} from "../src/lib/Texts.sol";
@@ -41,7 +41,7 @@ contract ExitGovernorTest is Harness {
         assertEq(gov.keyHash(w1), keccak256(pk(w1)));
         assertEq(gov.keyHash(w2), keccak256(pk(w2)));
         assertEq(gov.keyHash(auditor), keccak256(pk(auditor)));
-        assertEq(gov.bond(), 10 ether);
+        assertEq(gov.bondOf(seq), 10 ether);
         assertEq(gov.headState(), Hashing.GENESIS);
     }
 
@@ -150,7 +150,8 @@ contract ExitGovernorTest is Harness {
         assertEq(gov.batchCount(), 1);
         assertEq(gov.headState(), digest(current()));
         assertEq(gov.headInboxEnd(), 1);
-        (uint256 s, uint256 e) = gov.headTotals();
+        Batch memory head = gov.getBatch(0);
+        (uint256 s, uint256 e) = (head.supply, head.exited);
         assertEq(s, 2 ether);
         assertEq(e, 0);
     }
@@ -305,8 +306,8 @@ contract ExitGovernorTest is Harness {
         uint64 k = depositAs(alice, 2 ether);
         submit(build(one(stepInbox(k))));
         submit(build(one(stepTransfer(alice, bob, 1 ether))));
-        ExitGovernor.Batch memory b1 = gov.getBatch(1);
-        ExitGovernor.Batch memory b0 = gov.getBatch(0);
+        Batch memory b1 = gov.getBatch(1);
+        Batch memory b0 = gov.getBatch(0);
         bytes memory w1Key = pk(w1);
 
         bytes memory sig1 = sign(w1, Texts.attest(address(gov), w1, 1, b1.postState, b1.dataHash));
@@ -425,7 +426,7 @@ contract ExitGovernorTest is Harness {
         emit ExitGovernor.BatchRejected(1, challenger, Fraud.WRONG_POST_STATE, 10 ether);
         challenge(1, b, t, 0);
         assertEq(gov.batchCount(), 1);
-        assertEq(gov.bond(), 0);
+        assertEq(gov.bondOf(seq), 0);
         assertEq(challenger.balance - before, 5 ether);
         assertEq(gov.escrow(), 3 ether + 5 ether);
     }

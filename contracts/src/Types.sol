@@ -17,6 +17,26 @@ struct BatchHeader {
     bytes32 plaintextHash;
 }
 
+/// @notice What the contract stores for each live batch.
+struct Batch {
+    bytes32 postState;
+    bytes32 accountsRoot;
+    bytes32 transitionsRoot;
+    bytes32 dataHash;
+    bytes32 plaintextHash;
+    uint256 supply;
+    uint256 exited;
+    uint64 inboxStart;
+    uint64 inboxEnd;
+    uint64 submittedAt;
+    uint64 time;
+    uint32 txCount;
+    uint64 revealDeadline;
+    bool revealed;
+    address attester;
+    address signer;
+}
+
 /// @notice The batch fields a fraud check needs.
 struct BatchView {
     bytes32 prevState;

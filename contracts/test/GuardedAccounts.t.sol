@@ -225,7 +225,7 @@ contract GuardedAccountsTest is Harness {
     function test_time_neverRunsBackwards() public {
         fundedAndFinal(5 ether, 1 ether);
         Built memory b = build(one(stepTransfer(alice, bob, 1 ether)));
-        b.header.time = gov.headTime() - 1;
+        b.header.time = gov.getBatch(gov.batchCount() - 1).time - 1;
         b.signature = signHeader(b.header);
         vm.expectRevert(ExitGovernor.BadHeader.selector);
         submit(b);

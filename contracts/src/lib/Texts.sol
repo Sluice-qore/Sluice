@@ -75,14 +75,20 @@ library Texts {
         return "unknown";
     }
 
-    function promiseText(address rollup, bytes32 txHash, address to, uint256 amount, uint64 batchIndex, uint64 by)
-        internal
-        pure
-        returns (bytes memory)
-    {
+    function promiseText(
+        address rollup,
+        address sequencer,
+        bytes32 txHash,
+        address to,
+        uint256 amount,
+        uint64 batchIndex,
+        uint64 by
+    ) internal pure returns (bytes memory) {
         return bytes.concat(
-            "exitgov:promise:v1\nrollup:",
+            "exitgov:promise:v2\nrollup:",
             addr(rollup),
+            "\nsequencer:",
+            addr(sequencer),
             "\ntx:",
             b32(txHash),
             "\nto:",
@@ -166,6 +172,10 @@ library Texts {
             "\nseq:",
             dec(seq)
         );
+    }
+
+    function takeover(address rollup, address operator, uint64 era) internal pure returns (bytes memory) {
+        return bytes.concat("exitgov:takeover:v1\nrollup:", addr(rollup), "\noperator:", addr(operator), "\nera:", dec(era));
     }
 
     function resume(address rollup, address watcher, uint64 freezeCount) internal pure returns (bytes memory) {

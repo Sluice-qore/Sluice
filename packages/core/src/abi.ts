@@ -64,6 +64,11 @@ export const exitGovernorAbi = [
             "internalType": "uint64"
           },
           {
+            "name": "takeoverDelay",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
             "name": "hatchDelay",
             "type": "uint64",
             "internalType": "uint64"
@@ -297,8 +302,14 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "bond",
-    "inputs": [],
+    "name": "bondOf",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
     "outputs": [
       {
         "name": "",
@@ -967,6 +978,32 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
+    "name": "era",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "eraStart",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "escrow",
     "inputs": [],
     "outputs": [
@@ -1079,7 +1116,7 @@ export const exitGovernorAbi = [
       {
         "name": "",
         "type": "tuple",
-        "internalType": "struct ExitGovernor.Batch",
+        "internalType": "struct Batch",
         "components": [
           {
             "name": "postState",
@@ -1153,6 +1190,11 @@ export const exitGovernorAbi = [
           },
           {
             "name": "attester",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "signer",
             "type": "address",
             "internalType": "address"
           }
@@ -1319,6 +1361,19 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
+    "name": "hatchOpenedAt",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "hatchRoot",
     "inputs": [],
     "outputs": [
@@ -1352,37 +1407,6 @@ export const exitGovernorAbi = [
         "name": "",
         "type": "bytes32",
         "internalType": "bytes32"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "headTime",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "headTotals",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "supply",
-        "type": "uint256",
-        "internalType": "uint256"
-      },
-      {
-        "name": "exited",
-        "type": "uint256",
-        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -1475,6 +1499,25 @@ export const exitGovernorAbi = [
         "name": "b",
         "type": "uint64",
         "internalType": "uint64"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "isOperator",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "outputs": [
@@ -1620,6 +1663,11 @@ export const exitGovernorAbi = [
     "name": "payPromise",
     "inputs": [
       {
+        "name": "operator",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
         "name": "to",
         "type": "address",
         "internalType": "address"
@@ -1679,7 +1727,13 @@ export const exitGovernorAbi = [
   {
     "type": "function",
     "name": "postBond",
-    "inputs": [],
+    "inputs": [
+      {
+        "name": "operator",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
     "outputs": [],
     "stateMutability": "payable"
   },
@@ -1701,35 +1755,6 @@ export const exitGovernorAbi = [
       }
     ],
     "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "promiseBatch",
-    "inputs": [
-      {
-        "name": "b",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "transitionsRoot",
-        "type": "bytes32",
-        "internalType": "bytes32"
-      },
-      {
-        "name": "txCount",
-        "type": "uint32",
-        "internalType": "uint32"
-      },
-      {
-        "name": "submittedAt",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ],
-    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -1858,6 +1883,25 @@ export const exitGovernorAbi = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "replacedAt",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -2062,6 +2106,42 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
+    "name": "takeOver",
+    "inputs": [
+      {
+        "name": "operator",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "pubkey",
+        "type": "bytes",
+        "internalType": "bytes"
+      },
+      {
+        "name": "signature",
+        "type": "bytes",
+        "internalType": "bytes"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "takeoverDelay",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "tokens",
     "inputs": [],
     "outputs": [
@@ -2132,6 +2212,19 @@ export const exitGovernorAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "withdrawBond",
+    "inputs": [
+      {
+        "name": "operator",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -2314,6 +2407,12 @@ export const exitGovernorAbi = [
         "type": "bytes32",
         "indexed": false,
         "internalType": "bytes32"
+      },
+      {
+        "name": "signer",
+        "type": "address",
+        "indexed": false,
+        "internalType": "address"
       }
     ],
     "anonymous": false
@@ -2322,6 +2421,12 @@ export const exitGovernorAbi = [
     "type": "event",
     "name": "BondPosted",
     "inputs": [
+      {
+        "name": "operator",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
       {
         "name": "from",
         "type": "address",
@@ -2336,6 +2441,25 @@ export const exitGovernorAbi = [
       },
       {
         "name": "bond",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "BondWithdrawn",
+    "inputs": [
+      {
+        "name": "operator",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "amount",
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
@@ -2707,6 +2831,37 @@ export const exitGovernorAbi = [
     "anonymous": false
   },
   {
+    "type": "event",
+    "name": "SequencerReplaced",
+    "inputs": [
+      {
+        "name": "era",
+        "type": "uint64",
+        "indexed": true,
+        "internalType": "uint64"
+      },
+      {
+        "name": "previous",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "operator",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      },
+      {
+        "name": "reason",
+        "type": "uint8",
+        "indexed": false,
+        "internalType": "uint8"
+      }
+    ],
+    "anonymous": false
+  },
+  {
     "type": "error",
     "name": "AlreadyClaimed",
     "inputs": []
@@ -2778,6 +2933,11 @@ export const exitGovernorAbi = [
         "internalType": "uint64"
       }
     ]
+  },
+  {
+    "type": "error",
+    "name": "BondLocked",
+    "inputs": []
   },
   {
     "type": "error",
@@ -2926,6 +3086,17 @@ export const exitGovernorAbi = [
   },
   {
     "type": "error",
+    "name": "NotOperator",
+    "inputs": [
+      {
+        "name": "account",
+        "type": "address",
+        "internalType": "address"
+      }
+    ]
+  },
+  {
+    "type": "error",
     "name": "NotWatcher",
     "inputs": [
       {
@@ -2975,6 +3146,11 @@ export const exitGovernorAbi = [
   {
     "type": "error",
     "name": "Reentrancy",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "TakeoverNotDue",
     "inputs": []
   },
   {
@@ -4318,6 +4494,11 @@ export const promiseCourtAbi = [
     "name": "claimPromise",
     "inputs": [
       {
+        "name": "sequencer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
         "name": "txHash",
         "type": "bytes32",
         "internalType": "bytes32"
@@ -4399,6 +4580,11 @@ export const promiseCourtAbi = [
         "internalType": "uint64"
       },
       {
+        "name": "sequencer",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
         "name": "amount",
         "type": "uint256",
         "internalType": "uint256"
@@ -4426,8 +4612,32 @@ export const promiseCourtAbi = [
   },
   {
     "type": "function",
+    "name": "openClaims",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "promiseId",
     "inputs": [
+      {
+        "name": "sequencer",
+        "type": "address",
+        "internalType": "address"
+      },
       {
         "name": "txHash",
         "type": "bytes32",
@@ -4516,6 +4726,12 @@ export const promiseCourtAbi = [
         "type": "bytes32",
         "indexed": true,
         "internalType": "bytes32"
+      },
+      {
+        "name": "sequencer",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
       },
       {
         "name": "txHash",

@@ -3,7 +3,7 @@ pragma solidity ^0.8.28;
 
 import {console} from "forge-std/Test.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
-import {AccountProof, Opening, PlainTransition} from "../src/Types.sol";
+import {AccountProof, Batch, Opening, PlainTransition} from "../src/Types.sol";
 import {Hashing} from "../src/lib/Hashing.sol";
 import {Texts} from "../src/lib/Texts.sol";
 import {Harness} from "./utils/Harness.sol";
@@ -96,7 +96,7 @@ contract GasTest is Harness {
         Step memory e = stepExit(bob, dave, 0.5 ether);
         Built memory b = build(two(f, e));
         submit(b);
-        ExitGovernor.Batch memory bt = gov.getBatch(1);
+        Batch memory bt = gov.getBatch(1);
         bytes memory att = sign(w1, Texts.attest(address(gov), w1, 1, bt.postState, bt.dataHash));
         cost("attest", abi.encodeCall(ExitGovernor.attest, (1, w1, pk(w1), att)));
 

@@ -1,4 +1,4 @@
-// Writes vectors/core-v3.json. contracts/test/Vectors.t.sol rebuilds every value with the
+// Writes vectors/core-v4.json. contracts/test/Vectors.t.sol rebuilds every value with the
 // Solidity libraries, replays the same policy arithmetic, runs the Adjudicator on a whole batch
 // this library built, and checks that two fraud proofs this library built convince it. So the
 // contracts and this library cannot drift.
@@ -37,6 +37,7 @@ import {
   policyText,
   pqKeyFromSeed,
   promiseText,
+  takeoverText,
   referenceHash,
   resumeText,
   RollupState,
@@ -237,7 +238,8 @@ const vectors = {
     resume: resumeText(rollup, bob, 3n),
     veto: vetoText(rollup, carol, 17n),
     signin: signinText(rollup, alice, 1_795_200_000n),
-    promise: promiseText(rollup, keccak256(stringToHex("tx")), bob, QOR, 7n, 1_795_100_000n),
+    promise: promiseText(rollup, carol, keccak256(stringToHex("tx")), bob, QOR, 7n, 1_795_100_000n),
+    takeover: takeoverText(rollup, bob, 3n),
   },
   hashes: {
     reference: ref,
@@ -294,7 +296,7 @@ const vectors = {
   },
 };
 
-const out = resolve(dirname(fileURLToPath(import.meta.url)), "../../../vectors/core-v3.json");
+const out = resolve(dirname(fileURLToPath(import.meta.url)), "../../../vectors/core-v4.json");
 mkdirSync(dirname(out), { recursive: true });
 writeFileSync(out, JSON.stringify(vectors, (_, v) => (typeof v === "bigint" ? v.toString() : v), 2) + "\n");
 console.log(`wrote ${out}: ${draft.steps.length} transitions; "${v1.reason}"; "${lie2.verdict.reason}"`);

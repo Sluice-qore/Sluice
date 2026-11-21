@@ -92,14 +92,14 @@ contract DepositsAndPromisesTest is Harness {
         view
         returns (bytes memory)
     {
-        return sign(seq, Texts.promiseText(address(gov), txHash, to, amount, batchIndex, by));
+        return sign(seq, Texts.promiseText(address(gov), seq, txHash, to, amount, batchIndex, by));
     }
 
     function claim(bytes32 txHash, address to, uint256 amount, uint64 batchIndex, uint64 by)
         internal
         returns (bytes32)
     {
-        return court.claimPromise(txHash, to, amount, batchIndex, by, pk(seq), promiseSig(txHash, to, amount, batchIndex, by));
+        return court.claimPromise(seq, txHash, to, amount, batchIndex, by, pk(seq), promiseSig(txHash, to, amount, batchIndex, by));
     }
 
     function test_promise_aKeptPromiseIsAnswered() public {
@@ -114,7 +114,7 @@ contract DepositsAndPromisesTest is Harness {
         vm.warp(block.timestamp + ANSWER_WINDOW + 1);
         vm.expectRevert(PromiseCourt.NotOpen.selector);
         court.settlePromise(id);
-        assertEq(gov.bond(), 10 ether);
+        assertEq(gov.bondOf(seq), 10 ether);
     }
 
     function test_promise_aBrokenPromiseIsPaidFromTheBond() public {
@@ -128,7 +128,7 @@ contract DepositsAndPromisesTest is Harness {
         vm.warp(block.timestamp + ANSWER_WINDOW + 1);
         uint256 escrowBefore = gov.escrow();
         assertEq(court.settlePromise(id), 1 ether);
-        assertEq(gov.bond(), 9 ether);
+        assertEq(gov.bondOf(seq), 9 ether);
         assertEq(gov.escrow() - escrowBefore, 1 ether);
         vm.expectRevert(PromiseCourt.NotOpen.selector);
         court.settlePromise(id);
@@ -142,18 +142,18 @@ contract DepositsAndPromisesTest is Harness {
         bytes memory sig = promiseSig(t.txHash, bob, 1 ether, 1, by);
 
         vm.expectRevert(abi.encodeWithSelector(PromiseCourt.TooEarly.selector, by));
-        court.claimPromise(t.txHash, bob, 1 ether, 1, by, key, sig);
+        court.claimPromise(seq, t.txHash, bob, 1 ether, 1, by, key, sig);
 
         vm.warp(by + 1);
         vm.expectRevert(PromiseCourt.BadSignature.selector);
-        court.claimPromise(t.txHash, bob, 2 ether, 1, by, key, sig);
+        court.claimPromise(seq, t.txHash, bob, 2 ether, 1, by, key, sig);
         bytes memory aliceKey = pk(alice);
         vm.expectRevert(PromiseCourt.WrongKey.selector);
-        court.claimPromise(t.txHash, bob, 1 ether, 1, by, aliceKey, sig);
+        court.claimPromise(seq, t.txHash, bob, 1 ether, 1, by, aliceKey, sig);
 
-        bytes32 id = court.claimPromise(t.txHash, bob, 1 ether, 1, by, key, sig);
+        bytes32 id = court.claimPromise(seq, t.txHash, bob, 1 ether, 1, by, key, sig);
         vm.expectRevert(PromiseCourt.AlreadyClaimed.selector);
-        court.claimPromise(t.txHash, bob, 1 ether, 1, by, key, sig);
+        court.claimPromise(seq, t.txHash, bob, 1 ether, 1, by, key, sig);
 
         // Included, but in a batch submitted after the promised time.
         Built memory b = build(one(t));
@@ -163,7 +163,7 @@ contract DepositsAndPromisesTest is Harness {
         court.answerPromise(id, 1, o);
 
         vm.expectRevert(ExitGovernor.NotCourt.selector);
-        gov.payPromise(bob, 1 ether);
+        gov.payPromise(seq, bob, 1 ether);
     }
 
     function test_promise_aBatchLaterThanPromisedDoesNotKeepIt() public {

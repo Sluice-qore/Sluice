@@ -5,7 +5,7 @@ import {Test} from "forge-std/Test.sol";
 import {Adjudicator} from "../../src/Adjudicator.sol";
 import {ExitGovernor} from "../../src/ExitGovernor.sol";
 import {
-    AccountProof, BatchHeader, Opening, PlainTransition, Policy, StateOpening, TxBody
+    AccountProof, Batch, BatchHeader, Opening, PlainTransition, Policy, StateOpening, TxBody
 } from "../../src/Types.sol";
 import {Hashing} from "../../src/lib/Hashing.sol";
 import {Policies} from "../../src/lib/Policies.sol";
@@ -102,6 +102,7 @@ abstract contract Harness is Test {
     uint32 constant MAX_TXS = 4;
     uint64 constant POLICY_DELAY = 86400;
     uint64 constant ANSWER_WINDOW = 3600;
+    uint64 constant TAKEOVER_DELAY = 1800;
 
     ExitGovernor gov;
     Adjudicator adjudicator;
@@ -115,6 +116,8 @@ abstract contract Harness is Test {
     /// A payout destination with no key and no account in the rollup.
     address dave = makeAddr("dave");
     address challenger = makeAddr("challenger");
+    /// The operator whose key signs the batches the harness builds; tests that take over set it.
+    address active = seq;
 
     address[] keys;
     mapping(address => Acct) acct;
@@ -148,6 +151,7 @@ abstract contract Harness is Test {
             revealWindow: 1800,
             freezeDuration: 21600,
             inclusionDelay: 600,
+            takeoverDelay: TAKEOVER_DELAY,
             hatchDelay: 7200,
             policyDelay: POLICY_DELAY,
             answerWindow: ANSWER_WINDOW,
@@ -500,12 +504,13 @@ abstract contract Harness is Test {
         b.signature = signHeader(b.header);
     }
 
+    /// Signed by the operator the harness takes to be active.
     function signHeader(BatchHeader memory h) internal view returns (bytes memory) {
-        return sign(seq, Texts.batch(address(gov), h));
+        return sign(active, Texts.batch(address(gov), h));
     }
 
     function submit(Built memory b) internal {
-        gov.submitBatch(b.header, pk(seq), b.signature, b.sealedPayload);
+        gov.submitBatch(b.header, pk(active), b.signature, b.sealedPayload);
     }
 
     function opening(Built memory b, Step memory s, uint256 i) internal pure returns (Opening memory) {
@@ -559,7 +564,7 @@ abstract contract Harness is Test {
     // Watchers and the auditor
 
     function attestAs(address signer, uint64 b) internal {
-        ExitGovernor.Batch memory bt = gov.getBatch(b);
+        Batch memory bt = gov.getBatch(b);
         gov.attest(b, signer, pk(signer), sign(signer, Texts.attest(address(gov), signer, b, bt.postState, bt.dataHash)));
     }
 
