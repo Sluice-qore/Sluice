@@ -12,7 +12,7 @@ Bridges and rollups have lost far more money through unchecked exits than throug
 - **A sequencer that stops.** Every watcher is also a bonded standby sequencer that follows every batch. If the sequencer leaves a transaction waiting, or loses its bond to a fraud proof, a standby signs a takeover and carries on, and the old one can stand by in turn. A replaced operator gets its bond back once nothing it signed can cost it.
 - **The way out.** Any signed transaction the sequencer ignores can be forced on chain, a guardian's freeze included. If every operator stops, anyone can open the escape hatch, and every account leaves with its last final balance.
 
-There is no admin key. Built for [Build Before Q-Day](https://build.qorechain.io), Protocol Builders track. Testnet only.
+There is no admin key. Built for [Build Before Q-Day](https://build.qorechain.io), Protocol Builders track. Testnet only. Reviewing it? Start with [JUDGES.md](JUDGES.md) and `pnpm judge`.
 
 ## Live on QoreChain testnet
 
@@ -63,6 +63,7 @@ Needs Node 22+, pnpm and Foundry.
 ```bash
 git clone --recurse-submodules <this repo> && cd exit-governor
 pnpm install
+pnpm judge                                    # the tests, then the live deployments and every cited transaction: PASS or FAIL
 pnpm test                                     # 108 contract tests + 16 library tests
 LIVE=1 pnpm --filter @exitgov/core test       # a 17th test checks a signature against the live pqcVerify
 cd packages/services
@@ -122,9 +123,7 @@ npx tsx src/cli.ts fund sequencer watcher-1 2          # and the others
 npx tsx src/cli.ts setup watcher-1 --kem
 npx tsx src/cli.ts window sequencer 20 && npx tsx src/cli.ts deploy     # or DEPLOYMENT=diana-v4-drill ... deploy --drill
 npx tsx src/cli.ts window watcher-1 8 && npx tsx src/cli.ts bond watcher-1 watcher-1 5    # each watcher bonds itself
-npx tsx src/cli.ts sequencer &                          # :8787
-npx tsx src/cli.ts watchtower watcher-1 --standby &     # :8788, standby sequencer :8790
-npx tsx src/cli.ts watchtower watcher-2 8789 --standby &   # :8789, standby sequencer :8791
+npx tsx src/cli.ts up &                                 # the sequencer :8787, watchtowers :8788 and :8789, standbys :8790 and :8791, restarted if they stop
 pnpm --filter @exitgov/web dev &                        # :5173
 npx tsx src/cli.ts window alice 4 && npx tsx src/cli.ts deposit alice 2 && npx tsx src/cli.ts deposit alice 1 for bob
 npx tsx src/cli.ts policy alice 0.5 bob                 # a cap per hour and a guardian

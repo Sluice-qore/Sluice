@@ -1,0 +1,26 @@
+# Exit Governor
+
+> A payments rollup on QoreChain testnet (qorechain-diana, EVM chain id 9800), settled by its own EVM contracts. Exits leave through a budget sized to the escrow that one watcher can freeze; batch data and deposit recipients are sealed with ML-KEM-1024; batches, attestations, alarms, promises and takeovers are signed with ML-DSA-87 and checked on chain through the pqcVerify precompile. Accounts can set a spending cap and a guardian. A bonded watcher takes over a sequencer that stops; if every operator stops, an escape hatch pays every balance. No admin key. Testnet only.
+
+Run `pnpm judge` for a keyless check that ends in PASS: tests, the live deployments, the receipts, and every transaction the evidence cites.
+
+## Docs
+
+- [README](README.md): what it does, the deployments, what has run, how to run it, the limits
+- [JUDGES](JUDGES.md): a reviewer's guide and the one-command check
+- [SPEC](SPEC.md): the protocol, version 4, which the contracts and the library both implement
+- [EVIDENCE](EVIDENCE.md): one row per claim, with the transaction that shows it
+- [THREAT_MODEL](THREAT_MODEL.md): trust, attacks, loss bounds, what is not post-quantum
+- [GOVERNOR](docs/GOVERNOR.md): the governor library, an example vault, adding a rule with its fraud proof
+
+## Code
+
+- [contracts/src](contracts/src): ExitGovernor (escrow, batches, finality, payouts, operators, hatch), Adjudicator (fraud checks), PromiseCourt, the governor library
+- [packages/core](packages/core): the state machine, texts, hashes, batch building, fraud proofs, receipts; shared with the page
+- [packages/services](packages/services): the sequencer, the watchtower, the supervisor (exitgov up), the CLI and the judge
+- [packages/web](packages/web): the page, which reads the chain directly and checks receipts in the browser
+
+## Deployments
+
+- [deployments/diana-v4.json](deployments/diana-v4.json): main, ExitGovernor 0x3d68293cb652af5c9de490a0e514e0b0b2adf752
+- [deployments/diana-v4-drill.json](deployments/diana-v4-drill.json): every clock in minutes, ExitGovernor 0x101b0ce9d728c7430225e2cfc78de50343e0f85d
