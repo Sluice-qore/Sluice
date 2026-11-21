@@ -12,7 +12,8 @@
     "test": "vitest run --passWithNoTests",
     "typecheck": "tsc --noEmit",
     "abi": "tsx scripts/export-abi.ts",
-    "cli": "tsx src/cli.ts"
+    "cli": "tsx src/cli.ts",
+    "judge": "tsx src/judge.ts"
   },
   "dependencies": {
     "@cosmjs/proto-signing": "0.39.0",

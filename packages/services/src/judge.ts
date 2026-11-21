@@ -1,0 +1,177 @@
+// One command for a reviewer, with no keys: runs the test suites, then reads the live chain to check
+// the version 4 deployments, the receipts in evidence/, and every transaction EVIDENCE.md cites.
+// Ends in PASS or FAIL. Usage: pnpm judge [--no-tests]
+import { spawnSync } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { parseEventLogs } from "viem";
+import type { Hex } from "viem";
+import { exitGovernorAbi, getLogsChunked, readReceipt, verifyReceipt } from "@exitgov/core";
+import type { Address } from "@exitgov/core";
+import { publicClient } from "./chain.js";
+import { diana, ROOT } from "./config.js";
+import type { Deployment } from "./config.js";
+
+interface Result {
+  ok: boolean;
+  name: string;
+  detail: string;
+}
+
+const results: Result[] = [];
+const check = (name: string, ok: boolean, detail = "") => {
+  results.push({ ok, name, detail });
+  console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? `  (${detail})` : ""}`);
+};
+const section = (title: string) => console.log(`\n${title}`);
+
+const ZERO = `0x${"0".repeat(64)}`;
+const read = <T>(rollup: Address, functionName: string, args: unknown[] = []) =>
+  publicClient.readContract({ address: rollup, abi: exitGovernorAbi, functionName, args } as never) as Promise<T>;
+
+function tests() {
+  section("Tests");
+  const forge = spawnSync("forge", ["test"], { cwd: resolve(ROOT, "contracts"), encoding: "utf8", env: { ...process.env, FOUNDRY_DISABLE_NIGHTLY_WARNING: "1" } });
+  if (forge.error) check("contract tests", false, "Foundry's forge is not installed: https://getfoundry.sh");
+  else {
+    const m = /(\d+) tests passed, (\d+) failed/.exec(forge.stdout);
+    check("contract tests (forge test)", forge.status === 0 && m?.[2] === "0", m ? `${m[1]} passed, ${m[2]} failed` : "no summary");
+  }
+  const core = spawnSync("pnpm", ["--filter", "@exitgov/core", "test"], { cwd: ROOT, encoding: "utf8" });
+  const m = /Tests\s+(\d+) passed/.exec(core.stdout);
+  check("library tests (vitest)", core.status === 0 && m !== null, m ? `${m[1]} passed` : "no summary");
+}
+
+async function deployment(name: string) {
+  const d = JSON.parse(readFileSync(resolve(ROOT, "deployments", `${name}.json`), "utf8")) as Deployment;
+  section(`Deployment ${name}: ${d.rollup}`);
+  const code = await publicClient.getCode({ address: d.rollup });
+  check("the contract is deployed", (code?.length ?? 0) > 2, `${((code?.length ?? 2) - 2) / 2} bytes of code`);
+  const court = await read<Address>(d.rollup, "promiseCourt");
+  check("its promise court is the one recorded", court.toLowerCase() === d.promiseCourt?.toLowerCase(), court);
+
+  const accounts = [d.sequencer, ...d.watchers, d.auditor];
+  const bound = await Promise.all(accounts.map((a) => read<Hex>(d.rollup, "keyHash", [a])));
+  check("every operator's and the auditor's ML-DSA-87 key is bound", bound.every((k) => k !== ZERO), `${bound.length} keys`);
+
+  const [active, era, minBond, count, inboxEnd] = await Promise.all([
+    read<Address>(d.rollup, "sequencer"),
+    read<bigint>(d.rollup, "era"),
+    read<bigint>(d.rollup, "minBond"),
+    read<bigint>(d.rollup, "batchCount"),
+    read<bigint>(d.rollup, "headInboxEnd"),
+  ]);
+  const bond = await read<bigint>(d.rollup, "bondOf", [active]);
+  check("the active sequencer is bonded", bond >= minBond, `${active}, era ${era}, bond ${bond} of at least ${minBond} wei`);
+
+  let deposited = 0n;
+  for (let i = 0n; i < inboxEnd; i++) {
+    const [, kind, , , , , amount] = await read<readonly [Address, number, number, bigint, Address, bigint, bigint, Hex]>(d.rollup, "inbox", [i]);
+    if (kind === 1) deposited += amount;
+  }
+  const head = count > 0n ? await read<{ supply: bigint; exited: bigint }>(d.rollup, "getBatch", [count - 1n]) : { supply: 0n, exited: 0n };
+  check(
+    "the books balance: in accounts + sent out = deposits the batches took",
+    head.supply + head.exited === deposited,
+    `${head.supply} + ${head.exited} = ${deposited} wei over ${count} batches`,
+  );
+  const signers = new Set<string>();
+  for (let b = 0n; b < count; b++) signers.add((await read<{ signer: Address }>(d.rollup, "getBatch", [b])).signer.toLowerCase());
+  const operators = new Set([d.sequencer, ...d.watchers].map((a) => a.toLowerCase()));
+  check("every live batch was signed by an operator", [...signers].every((s) => operators.has(s)), `signers: ${[...signers].join(", ") || "none yet"}`);
+  return d;
+}
+
+async function drillHistory(d: Deployment) {
+  section("What the drill deployment's history shows");
+  const logs = await getLogsChunked(publicClient, d.rollup, BigInt(d.deployBlock), await publicClient.getBlockNumber({ cacheTime: 0 }));
+  const events = parseEventLogs({ abi: exitGovernorAbi, logs });
+  const replaced = events.filter((e) => e.eventName === "SequencerReplaced") as { args: { reason: number; era: bigint } }[];
+  check("a silent sequencer was replaced", replaced.some((e) => e.args.reason === 1));
+  check("an unbonded sequencer was replaced", replaced.some((e) => e.args.reason === 2));
+  check("a wrong batch was proven wrong and dropped", events.some((e) => e.eventName === "BatchRejected"));
+  check("a replaced operator withdrew its bond", events.some((e) => e.eventName === "BondWithdrawn"));
+}
+
+async function receipts(deployments: Deployment[]) {
+  section("Receipts in evidence/, re-checked against the chain");
+  const dir = resolve(ROOT, "evidence");
+  for (const file of readdirSync(dir).filter((f) => f.endsWith(".json"))) {
+    const r = readReceipt(readFileSync(resolve(dir, file), "utf8"));
+    if (r.version !== "exitgov-receipt-v4") continue;
+    if (!deployments.some((d) => d.rollup.toLowerCase() === r.rollup.toLowerCase())) continue;
+    const checks = await verifyReceipt(publicClient, r);
+    const failed = checks.filter((c) => !c.ok);
+    check(`${file}: ${checks.length} checks`, failed.length === 0, failed.map((c) => c.name).join("; "));
+  }
+}
+
+/**
+ * The hashes in the last column of EVIDENCE.md's tables, where each row names its transactions. A
+ * row that says a transaction reverted may cite a reverted one.
+ */
+function citedHashes(): { evm: Map<Hex, boolean>; native: string[] } {
+  const evm = new Map<Hex, boolean>();
+  const native = new Set<string>();
+  for (const line of readFileSync(resolve(ROOT, "EVIDENCE.md"), "utf8").split("\n")) {
+    if (!/^\| \d+ \|/.test(line)) continue;
+    const cells = line.split(" | ");
+    const last = cells[cells.length - 1]!;
+    const mayRevert = /\breverted\b/.test(line);
+    for (const m of last.matchAll(/`(0x[0-9a-f]{64})`/g)) evm.set(m[1] as Hex, mayRevert);
+    for (const m of last.matchAll(/`([0-9A-F]{64})`/g)) native.add(m[1]!);
+  }
+  return { evm, native: [...native] };
+}
+
+async function inBatches<T, R>(items: T[], size: number, fn: (x: T) => Promise<R>): Promise<R[]> {
+  const out: R[] = [];
+  for (let i = 0; i < items.length; i += size) out.push(...(await Promise.all(items.slice(i, i + size).map(fn))));
+  return out;
+}
+
+async function evidence() {
+  section("Every transaction EVIDENCE.md cites");
+  const { evm, native } = citedHashes();
+  let expectedReverts = 0;
+  const evmBad = (
+    await inBatches([...evm], 8, async ([hash, mayRevert]) => {
+      try {
+        const r = await publicClient.getTransactionReceipt({ hash });
+        if (r.status === "success") return null;
+        if (mayRevert) {
+          expectedReverts += 1;
+          return null;
+        }
+        return `${hash} reverted`;
+      } catch {
+        return `${hash} not found`;
+      }
+    })
+  ).filter((x): x is string => x !== null);
+  check(
+    `${evm.size} EVM transactions exist and did what their rows say`,
+    evmBad.length === 0,
+    [`${expectedReverts} reverted, as their rows say`, ...evmBad].join("; "),
+  );
+  const nativeBad = (
+    await inBatches(native, 4, async (hash) => {
+      const res = await fetch(`${diana.rest}/cosmos/tx/v1beta1/txs/${hash}`);
+      if (!res.ok) return `${hash} not found`;
+      const body = (await res.json()) as { tx_response?: { code?: number } };
+      return body.tx_response?.code === 0 ? null : `${hash} failed with code ${body.tx_response?.code}`;
+    })
+  ).filter((x): x is string => x !== null);
+  check(`${native.length} native transactions exist and succeeded`, nativeBad.length === 0, nativeBad.join("; "));
+}
+
+if (!process.argv.includes("--no-tests")) tests();
+const main = await deployment("diana-v4");
+const drill = await deployment("diana-v4-drill");
+await drillHistory(drill);
+await receipts([main, drill]);
+await evidence();
+
+const failed = results.filter((r) => !r.ok);
+console.log(`\n${failed.length === 0 ? "PASS" : "FAIL"}: ${results.length - failed.length} of ${results.length} checks passed`);
+process.exit(failed.length === 0 ? 0 : 1);
