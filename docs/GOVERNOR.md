@@ -63,7 +63,7 @@ What it guarantees:
 - **No blocking.** A recipient that refuses QOR is credited instead, to withdraw with `withdrawOwed`, and the queue moves on.
 - **No admin key.** Nothing can change the parameters, the watchers or a queued payout's destination.
 
-The texts the watchers sign for an alarm, a resume and a veto are in [SPEC.md section 14](../SPEC.md#14-watchers). `@exitgov/core` builds them (`alarmText`, `resumeText`, `vetoText`) and signs them (`signText`).
+The texts the watchers sign for an alarm, a resume and a veto are in [SPEC.md section 16](../SPEC.md#16-watchers). `@exitgov/core` builds them (`alarmText`, `resumeText`, `vetoText`) and signs them (`signText`).
 
 ### Example: a vault
 
@@ -110,7 +110,7 @@ const signature = signText(watcherKey, "qorechain-diana", text);    // ML-DSA-87
 await write(vault, "raiseAlarm", [watcher, subject, 1, seq, publicKey, signature]);
 ```
 
-`_onAlarm` lets the contract react too. `ExitGovernor` uses it to demand a batch's data when a watcher reports it unreadable (SPEC section 11).
+`_onAlarm` lets the contract react too. `ExitGovernor` uses it to demand a batch's data when a watcher reports it unreadable (SPEC section 12).
 
 ## Adding your own rule to the rollup
 
@@ -119,32 +119,39 @@ A rule lives in two places that must agree:
 - **`packages/core/src/state.ts`**, the state machine the sequencer runs to build batches and the watchtowers run to check them.
 - **`contracts/src/Adjudicator.sol`**, which re-runs one transition on chain when someone claims it is wrong.
 
-A rule only in the TypeScript is a convention: an honest sequencer follows it, but a dishonest one can break it and nothing on chain will say so. A rule only in the contract is a trap: an honest sequencer will include a transaction that breaks it, and lose its bond. The vectors (`vectors/core-v2.json`) are how you keep the two in step.
+A rule only in the TypeScript is a convention: an honest sequencer follows it, but a dishonest one can break it and nothing on chain will say so. A rule only in the contract is a trap: an honest sequencer will include a transaction that breaks it, and lose its bond. The vectors (`vectors/core-v3.json`) are how you keep the two in step.
 
 ### Worked example: a minimum transfer
 
 Say transfers must be at least 0.01 QOR, so nobody can fill batches with dust.
 
-**1. Write it down.** Add the rule to the validity list in [SPEC.md section 7](../SPEC.md#validity). The spec is what both implementations answer to.
+**1. Write it down.** Add the rule to the validity list in [SPEC.md section 8](../SPEC.md#validity). The spec is what both implementations answer to.
 
-**2. The state machine.** In `invalidReason` (`packages/core/src/state.ts`):
+**2. The state machine.** In `staticReason` (`packages/core/src/state.ts`), the rules that need no state:
 
 ```ts
 if (tx.kind === KIND_TRANSFER) {
+  if (same(tx.from, tx.to)) return "a transfer to oneself";
+  if (BigInt(tx.to) === 0n) return "a transfer to the zero address";
   if (tx.amount < 10_000n * UQOR) return "a transfer below 0.01 QOR";   // new
-  if (tx.to.toLowerCase() === tx.from.toLowerCase()) return "a transfer to oneself";
+  if (tx.amount % UQOR !== 0n) return "the amount must be whole uqor";
+  return null;
 }
 ```
 
+A rule that reads the account, such as a spending cap, goes in `RollupState.reason` instead, next to the nonce and balance checks.
+
 The sequencer now drops such a transfer instead of including it. A watchtower replaying a batch that contains one (`checkBatch` in `fraud.ts`) now finds the transaction invalid, and answers with a fraud proof against that transition.
 
-**3. The fraud proof.** In `_user` (`contracts/src/Adjudicator.sol`), next to the check it mirrors:
+**3. The fraud proof.** In `_staticOk` (`contracts/src/Adjudicator.sol`), the same rule:
 
 ```solidity
-if (isTransfer ? (txb.amount < 0.01 ether || txb.to == txb.from) : txb.amount < ctx.minExit) return o;
+if (x.kind == Hashing.KIND_TRANSFER) {
+    return x.from != x.to && x.to != address(0) && x.amount >= 0.01 ether && x.amount % UQOR == 0;
+}
 ```
 
-`o.fraud` is already `Fraud.INVALID_TX` at that point. The proof works like the existing ones: the challenger opens the transition against the batch's root and supplies the sender's account proof, and the `Adjudicator` rebuilds the signed text, re-checks the ML-DSA-87 signature through `pqcVerify`, and returns `INVALID_TX`. The contract then rejects the batch and slashes the bond.
+`_execute` returns `INVALID_TX` when it fails, and a forced transfer that fails it becomes a no-op, with nothing more to write. The proof works like the existing ones: the challenger opens the transition against the batch's root, and the `Adjudicator` rebuilds the signed text, re-checks the ML-DSA-87 signature through `pqcVerify`, and returns `INVALID_TX`. The contract then rejects the batch and slashes the bond.
 
 **4. Test both sides.**
 
@@ -154,17 +161,28 @@ if (isTransfer ? (txb.amount < 0.01 ether || txb.to == txb.from) : txb.amount < 
 
 **5. Deploy a new version.** The rules are code, and a deployed contract never changes; there is no admin key. A new rule is a new deployment that users move to.
 
+### A rule that reads state: the spending cap
+
+Version 3 added a larger rule this way: each account's spending cap, guardian and waiting change (SPEC section 6). It is worth reading as a second example, because it needed every part of the pattern:
+
+- the arithmetic once in each language, `contracts/src/lib/Policies.sol` and `packages/core/src/policies.ts`, kept equal by eleven steps both replay from the vectors;
+- new state, a policy in each account leaf, which every account proof then carries;
+- new kinds (POLICY, FREEZE, UNFREEZE, CANCEL), as below;
+- a clock, the batch time, because "per hour" needs one; the contract keeps it from running backwards or ahead of the chain.
+
+`contracts/test/GuardedAccounts.t.sol` takes each refusal to the chain: a payment over the cap, a frozen account's payment, a stranger's freeze, and a guardian's freeze the sequencer ignored.
+
 ### A new kind of transaction
 
-A new kind (a memo, a time-locked transfer, a spending cap) touches more places, in this order:
+A new kind (a memo, a time-locked transfer, a vesting schedule) touches more places, in this order:
 
 | Where | What to add |
 |---|---|
-| `SPEC.md` sections 5 to 8 | The kind's number, its signed text, its validity rules and its effect on the state |
-| `contracts/src/lib/Hashing.sol` | The kind's constant |
-| `contracts/src/lib/Texts.sol` | The text the user signs; it must name the contract and the kind |
+| `SPEC.md` sections 5 to 9 | The kind's number, its signed text, its validity rules and its effect on the state |
+| `contracts/src/lib/Hashing.sol` | The kind's constant, and `isUserKind` |
+| `contracts/src/lib/Texts.sol` | The kind's name in `userTx`; every kind shares the one signed shape |
 | `contracts/src/Types.sol` | New fields in `TxBody` and `PlainTransition`, if the kind needs them |
-| `contracts/src/Adjudicator.sol` | A branch in `checkTransition` that re-runs it, and its leaf hash in `checkData` |
+| `contracts/src/Adjudicator.sol` | Its rules in `_staticOk` and its effect in `_execute`; forced transactions then take it unchanged |
 | `packages/core/src/` | The same, in `types.ts`, `texts.ts`, `hashing.ts`, `state.ts` (apply it) and `fraud.ts` |
 | `packages/services/src/sequencer.ts` | Accepting it in `POST /tx` |
 | `vectors/` and both test suites | As in step 4 above |
