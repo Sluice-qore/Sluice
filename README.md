@@ -24,14 +24,15 @@ There is no admin key. Built for [Build Before Q-Day](https://build.qorechain.io
 | Version 2 (tag `v2`), main wound down, drill closed through its hatch | `0x0a58b30e71704d427ed06e7a6b9da112299dcad7`, `0x2a668c9d703654327ab9b20e99c16188c989d06b` | `0x20f2b6be153fdcfc28eac631483e8a98759b06ee`, `0x33decd319c48ee8546c730439e0c4bb5687179f8` |
 | Version 1 (tag `v1`), wound down | `0x88be752256e55141d13d07b046f26b15b7febdf6` | `0x799af5a2cf32797e5a4da69f65919f95cc11ebba` |
 
-What has run on version 4, with hashes in [EVIDENCE.md](EVIDENCE.md) (rows 69 to 76):
+What has run on version 4, with hashes in [EVIDENCE.md](EVIDENCE.md) (rows 69 to 81):
 
 - **A silent sequencer replaced.** The drill deployment's sequencer was stopped. 71 s later watcher-1's standby probed it with a forced no-op; past the 4-minute takeover delay it took over, and payments carried on through it, promised with its own bond.
 - **The first sequencer back, as a standby.** Restarted, it followed watcher-1's batches with its own ML-KEM key and turned transactions away to watcher-1.
 - **An unbonded sequencer replaced.** watcher-1's real key signed a batch minting 3 QOR for itself. A watchtower proved it wrong 8 s later and slashed watcher-1's bond, and the first sequencer took back over at once.
 - **A proof of payment across the takeover,** for a batch watcher-1 signed, checked against watcher-1's bound key.
 - **A bond withdrawn:** refused while locked, paid 15 minutes after the operator was replaced.
-- **A bug found live and fixed:** the sequencer voided two deposits whose logs it had not read yet. The void rule refunded them; deposits now wait for their logs (row 70).
+- **Three more kinds of lie, each proven wrong live:** a header the transitions do not reach (7 s), a plaintext that does not rebuild the transitions root (7 s), and data nobody can open, rejected when the reveal window closed. A lie the auditor vouched for was proven wrong all the same, and a false challenge is refused.
+- **Two gaps found live and fixed:** the sequencer voided two deposits whose logs it had not read yet (the void rule refunded them; deposits now wait for their logs, row 70), and no service rejected a batch whose data was never revealed (the watchtowers now do, row 80).
 
 What ran on version 3 (rows 56 to 66):
 
