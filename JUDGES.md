@@ -12,7 +12,7 @@ pnpm install
 pnpm judge
 ```
 
-It runs the 108 contract tests and the 16 library tests, then reads the live chain through the public RPC:
+It runs the 113 contract tests and the 16 library tests, then reads the live chain through the public RPC. Among the tests: invariant tests that drive the budget with random deposits, payouts and time (`contracts/test/invariant/Budget.t.sol`), and a differential test in which the on-chain `Adjudicator` must reach the TypeScript state machine's verdict on every transition of random batches and on random lies in them, a few hundred calls per run (`contracts/test/Differential.t.sol`, cases from `packages/core/scripts/write-fuzz.ts`). The checks on the live chain:
 
 - both version 4 deployments: the contract code, the promise court, every operator's bound ML-DSA-87 key, a bonded active sequencer, books that balance against the deposits the batches took, and every batch signed by an operator;
 - the drill deployment's history: a silent sequencer replaced, an unbonded one replaced, a wrong batch proven wrong, a bond withdrawn;

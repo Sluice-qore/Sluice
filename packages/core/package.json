@@ -12,7 +12,8 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "vectors": "tsx scripts/write-vectors.ts"
+    "vectors": "tsx scripts/write-vectors.ts",
+    "fuzz": "tsx scripts/write-fuzz.ts"
   },
   "dependencies": {
     "@noble/hashes": "2.4.0",

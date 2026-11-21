@@ -31,6 +31,9 @@ const read = <T>(rollup: Address, functionName: string, args: unknown[] = []) =>
 
 function tests() {
   section("Tests");
+  const fuzz = spawnSync("pnpm", ["--filter", "@exitgov/core", "fuzz"], { cwd: ROOT, encoding: "utf8" });
+  const cases = /(\d+) calls/.exec(fuzz.stdout);
+  check("random batches and lies written for the differential test", fuzz.status === 0 && cases !== null, cases ? `${cases[1]} Adjudicator calls` : fuzz.stderr.slice(-200));
   const forge = spawnSync("forge", ["test"], { cwd: resolve(ROOT, "contracts"), encoding: "utf8", env: { ...process.env, FOUNDRY_DISABLE_NIGHTLY_WARNING: "1" } });
   if (forge.error) check("contract tests", false, "Foundry's forge is not installed: https://getfoundry.sh");
   else {

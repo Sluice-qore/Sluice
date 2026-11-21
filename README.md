@@ -64,7 +64,7 @@ Needs Node 22+, pnpm and Foundry.
 git clone --recurse-submodules <this repo> && cd exit-governor
 pnpm install
 pnpm judge                                    # the tests, then the live deployments and every cited transaction: PASS or FAIL
-pnpm test                                     # 108 contract tests + 16 library tests
+pnpm test                                     # 113 contract tests + 16 library tests
 LIVE=1 pnpm --filter @exitgov/core test       # a 17th test checks a signature against the live pqcVerify
 cd packages/services
 DEPLOYMENT=diana-v4-drill npx tsx src/cli.ts info

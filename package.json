@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build:contracts": "cd contracts && forge build",
-    "test:contracts": "cd contracts && forge test",
+    "test:contracts": "pnpm --filter @exitgov/core fuzz && cd contracts && forge test",
     "test:ts": "pnpm -r test",
     "test": "pnpm test:ts && pnpm test:contracts",
     "vectors": "pnpm --filter @exitgov/core vectors",
