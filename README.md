@@ -17,6 +17,7 @@ There is no admin key. Built for [Build Before Q-Day](https://build.qorechain.io
 
 | Deployment | `ExitGovernor` | `Adjudicator` |
 |---|---|---|
+| Version 3, main: an hour for a vouched-for batch, a day otherwise | `0xd9535b1bfef4988fadc68475f236bf14b144eebd` | `0xc5681f31a2aa364a18bc07df59010928bd46baa8` |
 | Version 3, drill: every clock in minutes | `0x1a6eb0285cce917be35843714138358acf64579a` | `0x278382035ac1d0e677f0264d7b6b90a5edeaba5d` |
 | Version 2, main | `0x0a58b30e71704d427ed06e7a6b9da112299dcad7` | `0x20f2b6be153fdcfc28eac631483e8a98759b06ee` |
 | Version 2, drill (closed through its hatch) | `0x2a668c9d703654327ab9b20e99c16188c989d06b` | `0x33decd319c48ee8546c730439e0c4bb5687179f8` |
