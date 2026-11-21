@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Adjudicator} from "./Adjudicator.sol";
+import {PromiseCourt} from "./PromiseCourt.sol";
 import {Governor} from "./governor/Governor.sol";
 import {Hashing} from "./lib/Hashing.sol";
 import {
@@ -17,12 +18,12 @@ import {
 } from "./Types.sol";
 
 /// @title Exit Governor
-/// @notice A payments rollup bridge that cannot be drained faster than its watchers can react, and
-/// whose ledger the public cannot read. Batches need the sequencer's ML-DSA-87 signature and books
-/// that balance against the deposits counted here; anyone can prove a wrong batch before it is
-/// final; exits are paid to any address from a budget sized to the escrow; users can force their
-/// exits; and if the sequencer stops, everyone leaves through the escape hatch. No admin key.
-/// See SPEC.md.
+/// @notice A payments rollup bridge that cannot be drained faster than its watchers can react,
+/// whose ledger the public cannot read, and whose accounts a stolen key cannot empty. Batches need
+/// the sequencer's ML-DSA-87 signature and books that balance against the deposits counted here;
+/// anyone can prove a wrong batch before it is final; exits are paid to any address from a budget
+/// sized to the escrow; users can force any signed transaction; and if the sequencer stops,
+/// everyone leaves through the escape hatch. No admin key. See SPEC.md.
 contract ExitGovernor is Governor {
     struct Config {
         string chainId;
@@ -37,6 +38,8 @@ contract ExitGovernor is Governor {
         uint64 freezeDuration;
         uint64 inclusionDelay;
         uint64 hatchDelay;
+        uint64 policyDelay;
+        uint64 answerWindow;
         uint16 burstBps;
         uint16 refillBpsPerHour;
         uint256 budgetFloor;
@@ -57,19 +60,24 @@ contract ExitGovernor is Governor {
         uint64 inboxStart;
         uint64 inboxEnd;
         uint64 submittedAt;
+        uint64 time;
         uint32 txCount;
         uint64 revealDeadline;
         bool revealed;
         address attester;
     }
 
+    /// @dev `account` is the depositor or the signer; `data` is a deposit's commitment or a forced
+    /// transfer's reference; `inner` is a forced transaction's kind.
     struct Entry {
         address account;
         uint8 kind;
+        uint8 inner;
         uint64 time;
         address to;
         uint64 nonce;
         uint256 amount;
+        bytes32 data;
     }
 
     uint256 public constant UQOR = 1e12;
@@ -83,6 +91,8 @@ contract ExitGovernor is Governor {
     uint64 public immutable revealWindow;
     uint64 public immutable inclusionDelay;
     uint64 public immutable hatchDelay;
+    uint64 public immutable policyDelay;
+    address public immutable promiseCourt;
     uint256 public immutable minBond;
     uint256 public immutable minDeposit;
     uint256 public immutable minExit;
@@ -108,8 +118,12 @@ contract ExitGovernor is Governor {
     mapping(uint256 => bool) public refunded;
 
     event BondPosted(address indexed from, uint256 amount, uint256 bond);
-    event DepositQueued(uint64 indexed inboxIndex, address indexed account, uint256 amount);
-    event ForcedExitQueued(uint64 indexed inboxIndex, address indexed account, address to, uint256 amount, uint64 nonce);
+    event DepositQueued(
+        uint64 indexed inboxIndex, address indexed depositor, uint256 amount, bytes32 commitment, bytes sealedOpening
+    );
+    event ForcedTxQueued(
+        uint64 indexed inboxIndex, address indexed from, uint8 kind, address to, uint256 amount, uint64 nonce
+    );
     event BatchSubmitted(
         uint64 indexed index,
         bytes32 prevState,
@@ -121,6 +135,7 @@ contract ExitGovernor is Governor {
         uint32 txCount,
         uint64 inboxStart,
         uint64 inboxEnd,
+        uint64 time,
         bytes32 dataHash,
         bytes32 plaintextHash
     );
@@ -132,6 +147,7 @@ contract ExitGovernor is Governor {
     event HatchOpened(uint64 batches, uint64 inboxEnd, bytes32 accountsRoot);
     event HatchExitQueued(uint256 indexed claimId, address indexed account);
     event DepositRefunded(uint256 indexed claimId, uint64 indexed inboxIndex);
+    event PromisePaid(uint256 indexed claimId, address indexed to, uint256 amount);
 
     error BadAmount();
     error BondTooLow(uint256 bond, uint256 minBond);
@@ -151,6 +167,8 @@ contract ExitGovernor is Governor {
     error HatchNotOpen();
     error HatchNotDue();
     error NoSuchEntry(uint64 inboxIndex);
+    error BadKind(uint8 kind);
+    error NotCourt();
 
     constructor(Config memory c)
         payable
@@ -161,6 +179,7 @@ contract ExitGovernor is Governor {
         if (address(c.adjudicator).code.length == 0) revert BadConfig();
         if (c.challengePeriod == 0 || c.slowPeriod < c.challengePeriod || c.revealWindow == 0) revert BadConfig();
         if (c.inclusionDelay == 0 || c.hatchDelay <= c.inclusionDelay) revert BadConfig();
+        if (c.policyDelay == 0 || c.answerWindow == 0) revert BadConfig();
         if (c.maxTxsPerBatch == 0 || c.maxTxsPerBatch > 1024) revert BadConfig();
         if (c.minDeposit == 0 || c.minDeposit % UQOR != 0 || c.minExit == 0 || c.minExit % UQOR != 0) {
             revert BadConfig();
@@ -175,6 +194,8 @@ contract ExitGovernor is Governor {
         revealWindow = c.revealWindow;
         inclusionDelay = c.inclusionDelay;
         hatchDelay = c.hatchDelay;
+        policyDelay = c.policyDelay;
+        promiseCourt = address(new PromiseCourt(c.answerWindow));
         minBond = c.minBond;
         minDeposit = c.minDeposit;
         minExit = c.minExit;
@@ -194,36 +215,42 @@ contract ExitGovernor is Governor {
         emit BondPosted(msg.sender, msg.value, bond);
     }
 
-    function deposit() external payable {
+    /// @notice Deposit for the recipient a commitment names (SPEC.md section 7). The opening is
+    /// sealed to the operators; only the commitment is stored.
+    function deposit(bytes32 commitment, bytes calldata sealedOpening) external payable {
         if (hatchOpen) revert HatchIsOpen();
         if (msg.value < minDeposit || msg.value % UQOR != 0) revert BadAmount();
-        _bindIfNeeded(msg.sender);
         uint64 index = uint64(inbox.length);
-        inbox.push(Entry(msg.sender, Hashing.KIND_DEPOSIT, uint64(block.timestamp), address(0), 0, msg.value));
+        inbox.push(
+            Entry(msg.sender, Hashing.KIND_DEPOSIT, 0, uint64(block.timestamp), address(0), 0, msg.value, commitment)
+        );
         _addToEscrow(msg.value);
-        emit DepositQueued(index, msg.sender, msg.value);
+        emit DepositQueued(index, msg.sender, msg.value, commitment, sealedOpening);
     }
 
-    /// @notice Queue an account's signed exit on chain, past a sequencer that ignores it. Anyone may
-    /// relay it. Batches must consume it within inclusionDelay.
-    function forceExit(
-        address account,
+    /// @notice Queue a signed transaction on chain, past a sequencer that ignores it. Anyone may
+    /// relay it. Batches must consume it within inclusionDelay; it takes effect if it is valid then.
+    function forceTx(
+        uint8 kind,
+        address from,
         address to,
         uint256 amount,
         uint64 nonce,
+        bytes32 ref,
         bytes calldata pubkey,
         bytes calldata signature
     ) external {
         if (hatchOpen) revert HatchIsOpen();
-        if (to == address(0) || amount < minExit || amount % UQOR != 0) revert BadAmount();
-        _bindIfNeeded(account);
-        _requireKey(account, pubkey);
-        if (!adjudicator.exitSigned(signingPrefix, address(this), account, to, amount, nonce, pubkey, signature)) {
+        if (!Hashing.isUserKind(kind)) revert BadKind(kind);
+        _bindIfNeeded(from);
+        _requireKey(from, pubkey);
+        if (!adjudicator.txSigned(signingPrefix, address(this), kind, from, to, amount, nonce, ref, pubkey, signature))
+        {
             revert BadSignature();
         }
         uint64 index = uint64(inbox.length);
-        inbox.push(Entry(account, Hashing.KIND_FORCED_EXIT, uint64(block.timestamp), to, nonce, amount));
-        emit ForcedExitQueued(index, account, to, amount, nonce);
+        inbox.push(Entry(from, Hashing.KIND_FORCED, kind, uint64(block.timestamp), to, nonce, amount, ref));
+        emit ForcedTxQueued(index, from, kind, to, amount, nonce);
     }
 
     /// @notice Anyone may relay a batch; the sequencer's signature is what authorizes it.
@@ -239,7 +266,8 @@ contract ExitGovernor is Governor {
         if (
             h.index != batchCount || h.prevState != headState() || h.txCount == 0 || h.txCount > maxTxsPerBatch
                 || h.inboxStart != start || h.inboxEnd < start || h.inboxEnd > inbox.length
-                || h.inboxEnd - start > h.txCount || keccak256(sealedPayload) != h.dataHash
+                || h.inboxEnd - start > h.txCount || keccak256(sealedPayload) != h.dataHash || h.time < headTime()
+                || h.time > block.timestamp
         ) revert BadHeader();
 
         (uint256 prevSupply, uint256 prevExited) = headTotals();
@@ -270,6 +298,7 @@ contract ExitGovernor is Governor {
             inboxStart: h.inboxStart,
             inboxEnd: h.inboxEnd,
             submittedAt: uint64(block.timestamp),
+            time: h.time,
             txCount: h.txCount,
             revealDeadline: 0,
             revealed: false,
@@ -287,6 +316,7 @@ contract ExitGovernor is Governor {
             h.txCount,
             h.inboxStart,
             h.inboxEnd,
+            h.time,
             h.dataHash,
             h.plaintextHash
         );
@@ -324,10 +354,11 @@ contract ExitGovernor is Governor {
         InboxView memory entry;
         if (txb.inboxIndex < inbox.length) {
             Entry storage e = inbox[txb.inboxIndex];
-            entry = InboxView(e.kind, e.account, e.to, e.amount, e.nonce);
+            entry = InboxView(e.kind, e.inner, e.account, e.to, e.amount, e.nonce, e.data);
         }
-        TransitionContext memory ctx =
-            TransitionContext(address(this), signingPrefix, _view(b, bt), entry, keyHash[txb.from], minExit);
+        TransitionContext memory ctx = TransitionContext(
+            address(this), signingPrefix, _view(b, bt), entry, keyHash[txb.from], minExit, policyDelay
+        );
         _settle(b, adjudicator.checkTransition(ctx, t, pre, post, txb, first, second, pubkey));
     }
 
@@ -340,7 +371,7 @@ contract ExitGovernor is Governor {
     /// @notice Prove that the batch's committed plaintext does not rebuild its transitions.
     function challengeData(uint64 b, bytes32 salt, bytes calldata plaintext) external nonReentrant {
         Batch storage bt = _challengeable(b);
-        if (keccak256(abi.encodePacked("EG.plain.v2", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
+        if (keccak256(abi.encodePacked("EG.plain.v3", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
         _settle(b, adjudicator.checkData(address(this), _view(b, bt), plaintext));
     }
 
@@ -348,7 +379,7 @@ contract ExitGovernor is Governor {
         if (b >= batchCount) revert NoSuchBatch(b);
         Batch storage bt = batches[b];
         if (bt.revealDeadline == 0 || bt.revealed) revert NoRevealPending(b);
-        if (keccak256(abi.encodePacked("EG.plain.v2", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
+        if (keccak256(abi.encodePacked("EG.plain.v3", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
         bt.revealed = true;
         if (b == blockedFrom) blockedFrom = _nextPendingReveal(b + 1);
         emit PlaintextRevealed(b, salt);
@@ -389,17 +420,15 @@ contract ExitGovernor is Governor {
         emit HatchOpened(batchCount, next, root);
     }
 
-    /// @notice Queue an account's whole balance in the hatch state, paid to the account itself.
-    function hatchExit(address account, uint256 balance, uint64 nonce, bytes32[] calldata siblings)
-        external
-        returns (uint256 claimId)
-    {
+    /// @notice Queue an account's whole balance in the hatch state, paid to the account itself. Its
+    /// policy does not apply: the money can only go to the account's own address.
+    function hatchExit(AccountProof calldata p) external returns (uint256 claimId) {
         if (!hatchOpen) revert HatchNotOpen();
-        if (hatchExited[account] || balance == 0) revert NothingToClaim();
-        if (adjudicator.accountsRootOf(account, balance, nonce, siblings) != hatchRoot) revert ProofMismatch();
-        hatchExited[account] = true;
-        claimId = _queuePayout(account, balance);
-        emit HatchExitQueued(claimId, account);
+        if (hatchExited[p.account] || p.balance == 0) revert NothingToClaim();
+        if (adjudicator.accountsRootOf(p) != hatchRoot) revert ProofMismatch();
+        hatchExited[p.account] = true;
+        claimId = _queuePayout(p.account, p.balance);
+        emit HatchExitQueued(claimId, p.account);
     }
 
     /// @notice Queue the refund of a deposit no batch consumed before the hatch opened.
@@ -413,12 +442,34 @@ contract ExitGovernor is Governor {
         emit DepositRefunded(claimId, k);
     }
 
+    /// @notice Pay a broken promise from the bond, through the queue. Only the promise court.
+    function payPromise(address to, uint256 amount) external returns (uint256 claimId, uint256 paid) {
+        if (msg.sender != promiseCourt) revert NotCourt();
+        paid = amount < bond ? amount : bond;
+        if (paid == 0) return (0, 0);
+        bond -= paid;
+        _addToEscrow(paid);
+        claimId = _queuePayout(to, paid);
+        emit PromisePaid(claimId, to, paid);
+    }
+
+    /// @notice What the promise court checks about a live batch.
+    function promiseBatch(uint64 b) external view returns (bytes32 transitionsRoot, uint32 txCount, uint64 submittedAt) {
+        if (b >= batchCount) revert NoSuchBatch(b);
+        Batch storage bt = batches[b];
+        return (bt.transitionsRoot, bt.txCount, bt.submittedAt);
+    }
+
     function headState() public view returns (bytes32) {
         return batchCount == 0 ? Hashing.GENESIS : batches[batchCount - 1].postState;
     }
 
     function headInboxEnd() public view returns (uint64) {
         return batchCount == 0 ? 0 : batches[batchCount - 1].inboxEnd;
+    }
+
+    function headTime() public view returns (uint64) {
+        return batchCount == 0 ? 0 : batches[batchCount - 1].time;
     }
 
     function headTotals() public view returns (uint256 supply, uint256 exited) {
@@ -461,7 +512,7 @@ contract ExitGovernor is Governor {
 
     function _view(uint64 b, Batch storage bt) internal view returns (BatchView memory) {
         bytes32 prev = b == 0 ? Hashing.GENESIS : batches[b - 1].postState;
-        return BatchView(prev, bt.postState, bt.transitionsRoot, bt.txCount, bt.inboxStart, bt.inboxEnd);
+        return BatchView(prev, bt.postState, bt.transitionsRoot, bt.txCount, bt.inboxStart, bt.inboxEnd, bt.time);
     }
 
     function _settle(uint64 b, uint8 fraud) internal {

@@ -1,6 +1,7 @@
-import type { Address, BatchHeader, Hex } from "./types.js";
+import { KIND_CANCEL, KIND_EXIT, KIND_FREEZE, KIND_POLICY, KIND_TRANSFER, KIND_UNFREEZE, ZERO32 } from "./types.js";
+import type { Address, BatchHeader, GuardKind, Hex, UserKind } from "./types.js";
 
-// The exact texts the contracts rebuild and check (SPEC.md sections 4, 7 to 9, 14 and 17).
+// The exact texts the contracts rebuild and check (SPEC.md sections 4, 8 to 10, 14, 16 and 19).
 
 const addr = (a: Address) => a.toLowerCase();
 const b32 = (x: Hex) => x.toLowerCase();
@@ -11,30 +12,50 @@ export function signingPrefix(chainId: string): string {
   return `qorechain-msg-v1|${chainId}|`;
 }
 
-function userTx(kind: string, rollup: Address, from: Address, to: Address, amount: bigint, nonce: bigint): string {
+const KIND_NAMES: Record<UserKind, string> = {
+  [KIND_TRANSFER]: "transfer",
+  [KIND_EXIT]: "exit",
+  [KIND_POLICY]: "policy",
+  [KIND_FREEZE]: "freeze",
+  [KIND_UNFREEZE]: "unfreeze",
+  [KIND_CANCEL]: "cancel",
+};
+
+/** Every user transaction's text (SPEC section 8); a forced transaction carries the same. */
+export function userText(rollup: Address, kind: UserKind, from: Address, to: Address, amount: bigint, nonce: bigint, ref: Hex = ZERO32): string {
   return [
-    "exitgov:tx:v2",
+    "exitgov:tx:v3",
     `rollup:${addr(rollup)}`,
-    `kind:${kind}`,
+    `kind:${KIND_NAMES[kind]}`,
     `from:${addr(from)}`,
     `to:${addr(to)}`,
     `amount:${dec(amount)}`,
     `nonce:${dec(nonce)}`,
+    `ref:${b32(ref)}`,
   ].join("\n");
 }
 
-export function transferText(rollup: Address, from: Address, to: Address, amount: bigint, nonce: bigint): string {
-  return userTx("transfer", rollup, from, to, amount, nonce);
+export function transferText(rollup: Address, from: Address, to: Address, amount: bigint, nonce: bigint, ref: Hex = ZERO32): string {
+  return userText(rollup, KIND_TRANSFER, from, to, amount, nonce, ref);
 }
 
-/** Also the text a forced exit carries. */
 export function exitText(rollup: Address, from: Address, to: Address, amount: bigint, nonce: bigint): string {
-  return userTx("exit", rollup, from, to, amount, nonce);
+  return userText(rollup, KIND_EXIT, from, to, amount, nonce);
+}
+
+/** The owner's policy change: a new cap (0 for none) and guardian (zero for none). */
+export function policyText(rollup: Address, from: Address, cap: bigint, guardian: Address, nonce: bigint): string {
+  return userText(rollup, KIND_POLICY, from, guardian, cap, nonce);
+}
+
+/** A guardian's freeze, unfreeze or cancellation of the guarded account's waiting change. */
+export function guardText(rollup: Address, kind: GuardKind, guardian: Address, account: Address, nonce: bigint): string {
+  return userText(rollup, kind, guardian, account, 0n, nonce);
 }
 
 export function batchText(rollup: Address, h: BatchHeader): string {
   return [
-    "exitgov:batch:v2",
+    "exitgov:batch:v3",
     `rollup:${addr(rollup)}`,
     `index:${dec(h.index)}`,
     `prev:${b32(h.prevState)}`,
@@ -44,6 +65,7 @@ export function batchText(rollup: Address, h: BatchHeader): string {
     `transitions:${b32(h.transitionsRoot)}`,
     `txs:${dec(h.txCount)}`,
     `inbox:${dec(h.inboxStart)}..${dec(h.inboxEnd)}`,
+    `time:${dec(h.time)}`,
     `data:${b32(h.dataHash)}`,
     `plain:${b32(h.plaintextHash)}`,
   ].join("\n");
@@ -84,4 +106,17 @@ export function vetoText(rollup: Address, watcher: Address, claimId: bigint): st
 /** Signed by an account to read its own data from the services; not checked on chain. */
 export function signinText(rollup: Address, account: Address, expires: bigint): string {
   return ["exitgov:signin:v1", `rollup:${addr(rollup)}`, `account:${addr(account)}`, `expires:${dec(expires)}`].join("\n");
+}
+
+/** The sequencer's promise to include a transfer (SPEC section 14). */
+export function promiseText(rollup: Address, txHash: Hex, to: Address, amount: bigint, batchIndex: bigint, by: bigint): string {
+  return [
+    "exitgov:promise:v1",
+    `rollup:${addr(rollup)}`,
+    `tx:${b32(txHash)}`,
+    `to:${addr(to)}`,
+    `amount:${dec(amount)}`,
+    `batch:${dec(batchIndex)}`,
+    `by:${dec(by)}`,
+  ].join("\n");
 }

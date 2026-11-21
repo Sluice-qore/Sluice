@@ -11,17 +11,23 @@ import {
     InboxView,
     Opening,
     PlainTransition,
+    Policy,
     StateOpening,
     TransitionContext,
     TxBody
 } from "../src/Types.sol";
 import {Hashing} from "../src/lib/Hashing.sol";
+import {Policies} from "../src/lib/Policies.sol";
 import {Texts} from "../src/lib/Texts.sol";
 
-/// Rebuilds every value in vectors/core-v2.json (written by packages/core) with the Solidity
-/// libraries, runs the Adjudicator's data check on a whole batch the library built, and checks
-/// that a fraud proof the library built convinces it. Regenerate with `pnpm vectors`.
+/// Rebuilds every value in vectors/core-v3.json (written by packages/core) with the Solidity
+/// libraries, replays the same policy arithmetic, runs the Adjudicator's data check on a whole
+/// batch the library built, and checks that two fraud proofs the library built convince it.
+/// Regenerate with `pnpm vectors`.
 contract VectorsTest is Test {
+    uint64 constant TIME = 1_795_000_000;
+    uint64 constant DELAY = 86_400;
+
     string json;
     address rollup;
     address alice;
@@ -31,7 +37,7 @@ contract VectorsTest is Test {
     Adjudicator adjudicator;
 
     function setUp() public {
-        json = vm.readFile("../vectors/core-v2.json");
+        json = vm.readFile("../vectors/core-v3.json");
         rollup = vm.parseJsonAddress(json, ".rollup");
         alice = vm.parseJsonAddress(json, ".alice");
         bob = vm.parseJsonAddress(json, ".bob");
@@ -59,14 +65,64 @@ contract VectorsTest is Test {
             txCount: uint32(vm.parseJsonUint(json, ".batch.header.txCount")),
             inboxStart: uint64(vm.parseJsonUint(json, ".batch.header.inboxStart")),
             inboxEnd: uint64(vm.parseJsonUint(json, ".batch.header.inboxEnd")),
+            time: uint64(vm.parseJsonUint(json, ".batch.header.time")),
             dataHash: vm.parseJsonBytes32(json, ".batch.header.dataHash"),
             plaintextHash: vm.parseJsonBytes32(json, ".batch.header.plaintextHash")
         });
     }
 
+    function policyAt(string memory path) internal view returns (Policy memory p) {
+        p.cap = vm.parseJsonUint(json, string.concat(path, ".cap"));
+        p.allowance = vm.parseJsonUint(json, string.concat(path, ".allowance"));
+        p.last = uint64(vm.parseJsonUint(json, string.concat(path, ".last")));
+        p.guardian = vm.parseJsonAddress(json, string.concat(path, ".guardian"));
+        p.frozen = vm.parseJsonBool(json, string.concat(path, ".frozen"));
+        p.pending = vm.parseJsonBool(json, string.concat(path, ".pending"));
+        p.pendingCap = vm.parseJsonUint(json, string.concat(path, ".pendingCap"));
+        p.pendingGuardian = vm.parseJsonAddress(json, string.concat(path, ".pendingGuardian"));
+        p.pendingAt = uint64(vm.parseJsonUint(json, string.concat(path, ".pendingAt")));
+    }
+
+    function stateAt(string memory path) internal view returns (StateOpening memory) {
+        return StateOpening(
+            vm.parseJsonBytes32(json, string.concat(path, ".accountsRoot")),
+            vm.parseJsonUint(json, string.concat(path, ".supply")),
+            vm.parseJsonUint(json, string.concat(path, ".exited"))
+        );
+    }
+
+    function openingAt(string memory path) internal view returns (Opening memory) {
+        return Opening(
+            uint32(vm.parseJsonUint(json, string.concat(path, ".index"))),
+            vm.parseJsonBytes32(json, string.concat(path, ".txHash")),
+            vm.parseJsonBytes32(json, string.concat(path, ".preState")),
+            vm.parseJsonBytes32(json, string.concat(path, ".postState")),
+            vm.parseJsonAddress(json, string.concat(path, ".payTo")),
+            vm.parseJsonUint(json, string.concat(path, ".payAmount")),
+            vm.parseJsonBytes32(json, string.concat(path, ".blind")),
+            vm.parseJsonBytes32Array(json, string.concat(path, ".proof"))
+        );
+    }
+
+    function unusedProof() internal pure returns (AccountProof memory p) {
+        p.siblings = new bytes32[](160);
+    }
+
     function test_texts() public view {
-        assertEq(string(Texts.transfer(rollup, alice, bob, 1.5 ether, 7)), vm.parseJsonString(json, ".texts.transfer"));
-        assertEq(string(Texts.exit(rollup, alice, dave, 2 ether, 8)), vm.parseJsonString(json, ".texts.exit"));
+        bytes32 ref = keccak256("invoice 7");
+        assertEq(
+            string(Texts.userTx(rollup, Hashing.KIND_TRANSFER, alice, bob, 1.5 ether, 7, ref)),
+            vm.parseJsonString(json, ".texts.transfer")
+        );
+        assertEq(string(Texts.userTx(rollup, Hashing.KIND_EXIT, alice, dave, 2 ether, 8, 0)), vm.parseJsonString(json, ".texts.exit"));
+        assertEq(
+            string(Texts.userTx(rollup, Hashing.KIND_POLICY, alice, carol, 2 ether, 1, 0)), vm.parseJsonString(json, ".texts.policy")
+        );
+        assertEq(string(Texts.userTx(rollup, Hashing.KIND_FREEZE, carol, alice, 0, 0, 0)), vm.parseJsonString(json, ".texts.freeze"));
+        assertEq(
+            string(Texts.userTx(rollup, Hashing.KIND_UNFREEZE, carol, alice, 0, 1, 0)), vm.parseJsonString(json, ".texts.unfreeze")
+        );
+        assertEq(string(Texts.userTx(rollup, Hashing.KIND_CANCEL, carol, alice, 0, 2, 0)), vm.parseJsonString(json, ".texts.cancel"));
         assertEq(string(Texts.batch(rollup, header())), vm.parseJsonString(json, ".texts.batch"));
         bytes32 state = vm.parseJsonBytes32(json, ".hashes.state");
         assertEq(
@@ -75,114 +131,224 @@ contract VectorsTest is Test {
         assertEq(string(Texts.alarm(rollup, alice, 12, 2, 9)), vm.parseJsonString(json, ".texts.alarm"));
         assertEq(string(Texts.resume(rollup, bob, 3)), vm.parseJsonString(json, ".texts.resume"));
         assertEq(string(Texts.veto(rollup, carol, 17)), vm.parseJsonString(json, ".texts.veto"));
+        assertEq(
+            string(Texts.promiseText(rollup, keccak256("tx"), bob, 1 ether, 7, 1_795_100_000)),
+            vm.parseJsonString(json, ".texts.promise")
+        );
     }
 
     function test_hashes() public view {
         bytes memory sig = vm.parseJsonBytes(json, ".signature");
+        bytes32 saltA = vm.parseJsonBytes32(json, ".hashes.saltA");
+        assertEq(keccak256("invoice 7"), vm.parseJsonBytes32(json, ".hashes.reference"));
+        assertEq(Hashing.commitment(alice, saltA), vm.parseJsonBytes32(json, ".hashes.commitment"));
         assertEq(Hashing.inboxTxHash(4), vm.parseJsonBytes32(json, ".hashes.inboxTx"));
+        assertEq(Hashing.depositTxHash(4, alice, saltA), vm.parseJsonBytes32(json, ".hashes.depositTx"));
         assertEq(
             Hashing.userTxHash(bytes(vm.parseJsonString(json, ".texts.transfer")), sig),
             vm.parseJsonBytes32(json, ".hashes.userTx")
         );
-        assertEq(Hashing.accountLeaf(alice, 1 ether, 3), vm.parseJsonBytes32(json, ".hashes.accountLeafAlice"));
+        Policy memory policed = policyAt(".hashes.policed");
+        assertEq(Hashing.policyHash(policed), vm.parseJsonBytes32(json, ".hashes.policy"));
+        assertEq(
+            Hashing.accountLeaf(alice, 1 ether, 3, keccak256("blind 0"), Hashing.policyHash(policed)),
+            vm.parseJsonBytes32(json, ".hashes.accountLeafAlice")
+        );
         assertEq(vm.parseJsonBytes32(json, ".hashes.emptyLeaf"), bytes32(0));
         assertEq(Hashing.GENESIS, vm.parseJsonBytes32(json, ".hashes.genesis"));
-        assertEq(
-            Hashing.state(
-                vm.parseJsonBytes32(json, ".hashes.stateOpening.accountsRoot"),
-                vm.parseJsonUint(json, ".hashes.stateOpening.supply"),
-                vm.parseJsonUint(json, ".hashes.stateOpening.exited")
-            ),
-            vm.parseJsonBytes32(json, ".hashes.state")
-        );
+        StateOpening memory s = stateAt(".hashes.stateOpening");
+        assertEq(Hashing.state(s.accountsRoot, s.supply, s.exited), vm.parseJsonBytes32(json, ".hashes.state"));
+    }
+
+    function copy(Policy memory p) internal pure returns (Policy memory) {
+        return Policy(p.cap, p.allowance, p.last, p.guardian, p.frozen, p.pending, p.pendingCap, p.pendingGuardian, p.pendingAt);
+    }
+
+    function check(uint256 i, Policy memory p, bool ok) internal view {
+        string memory at = string.concat(".policySteps[", vm.toString(i), "]");
+        assertEq(Hashing.policyHash(p), vm.parseJsonBytes32(json, string.concat(at, ".hash")));
+        assertEq(ok, vm.parseJsonBool(json, string.concat(at, ".ok")));
+    }
+
+    /// A failed spend leaves the policy as it was; a working copy keeps Solidity's in-place update from leaking.
+    function trySpend(Policy memory p, uint256 amount, uint64 now_) internal pure returns (Policy memory, bool) {
+        Policy memory q = copy(p);
+        return Policies.spend(q, amount, now_) ? (q, true) : (p, false);
+    }
+
+    /// The same sequence as write-vectors.ts.
+    function test_policies() public view {
+        Policy memory p;
+        bool ok;
+        Policies.setCap(p, 1.5 ether, 1000);
+        check(0, p, true);
+        (p, ok) = trySpend(p, 0.5 ether, 1000);
+        check(1, p, ok);
+        (p, ok) = trySpend(p, 1.3 ether, 1600);
+        check(2, p, ok);
+        (p, ok) = trySpend(p, 1.2 ether, 1600);
+        check(3, p, ok);
+        Policies.change(p, 3 ether, carol, 2000, DELAY);
+        check(4, p, true);
+        Policies.change(p, 4 ether, carol, 3000, DELAY);
+        check(5, p, true);
+        Policies.settle(p, 3000 + DELAY);
+        check(6, p, true);
+        p.frozen = true;
+        check(7, p, true);
+        (p, ok) = trySpend(p, 1, 3000 + DELAY + 10);
+        check(8, p, ok);
+        Policies.change(p, 0, address(0), 3000 + DELAY + 20, DELAY);
+        check(9, p, true);
+        Policies.settle(p, 3000 + 2 * DELAY + 20);
+        check(10, p, true);
     }
 
     function test_accountTree() public view {
         bytes32 leaf = Hashing.accountLeaf(
-            bob, vm.parseJsonUint(json, ".smt.bob.balance"), uint64(vm.parseJsonUint(json, ".smt.bob.nonce"))
+            bob,
+            vm.parseJsonUint(json, ".smt.bob.balance"),
+            uint64(vm.parseJsonUint(json, ".smt.bob.nonce")),
+            vm.parseJsonBytes32(json, ".smt.bob.blind"),
+            0
         );
         bytes32[] memory siblings = vm.parseJsonBytes32Array(json, ".smt.bobSiblings");
         assertEq(this.accountsRoot(bob, leaf, siblings), vm.parseJsonBytes32(json, ".smt.root"));
     }
 
-    /// The library's whole batch passes the Adjudicator's data check, and its payout leaf opens.
+    /// The library's whole batch passes the Adjudicator's data check, and its payout leaves open.
     function test_batch() public view {
         BatchHeader memory h = header();
         bytes memory plaintext = vm.parseJsonBytes(json, ".batch.plaintext");
         bytes32 salt = vm.parseJsonBytes32(json, ".batch.salt");
-        assertEq(keccak256(abi.encodePacked("EG.plain.v2", salt, plaintext)), h.plaintextHash);
+        assertEq(keccak256(abi.encodePacked("EG.plain.v3", salt, plaintext)), h.plaintextHash);
         assertEq(h.prevState, Hashing.GENESIS);
-        assertEq(h.supply + h.exited, 3 ether);
+        assertEq(h.supply + h.exited, 4 ether);
+        assertEq(h.time, TIME);
 
         bytes32 postState = Hashing.state(h.accountsRoot, h.supply, h.exited);
-        BatchView memory bv = BatchView(h.prevState, postState, h.transitionsRoot, h.txCount, h.inboxStart, h.inboxEnd);
+        BatchView memory bv = BatchView(h.prevState, postState, h.transitionsRoot, h.txCount, h.inboxStart, h.inboxEnd, h.time);
         assertEq(adjudicator.checkData(rollup, bv, plaintext), Fraud.NONE);
-
-        bytes32[] memory leaves = vm.parseJsonBytes32Array(json, ".batch.leaves");
-        assertEq(Hashing.transitionsRootOf(leaves), h.transitionsRoot);
+        assertEq(Hashing.transitionsRootOf(vm.parseJsonBytes32Array(json, ".batch.leaves")), h.transitionsRoot);
 
         PlainTransition[] memory p = this.decode(plaintext);
-        assertEq(p.length, 4);
-        assertEq(p[0].kind, Hashing.KIND_DEPOSIT);
-        assertEq(p[1].kind, Hashing.KIND_FORCED_EXIT);
-        assertEq(p[1].payTo, dave);
-        assertEq(p[3].kind, Hashing.KIND_EXIT);
-        bytes32 pre3 = Hashing.state(p[2].accountsRoot, p[2].supply, p[2].exited);
-        bytes32 post3 = Hashing.state(p[3].accountsRoot, p[3].supply, p[3].exited);
-        bytes32 tx3 = Hashing.userTxHash(Texts.exit(rollup, p[3].from, p[3].to, p[3].amount, p[3].nonce), p[3].signature);
-        Opening memory o = Opening(
-            3, tx3, pre3, post3, p[3].payTo, p[3].payAmount, vm.parseJsonBytes32Array(json, ".batch.proof3")
-        );
-        assertEq(adjudicator.openingRoot(o, h.txCount), h.transitionsRoot);
-        assertEq(o.payTo, vm.parseJsonAddress(json, ".batch.payout3.to"));
-        assertEq(o.payAmount, vm.parseJsonUint(json, ".batch.payout3.amount"));
+        uint8[7] memory kinds = [
+            Hashing.KIND_DEPOSIT,
+            Hashing.KIND_DEPOSIT,
+            Hashing.KIND_FORCED,
+            Hashing.KIND_POLICY,
+            Hashing.KIND_TRANSFER,
+            Hashing.KIND_FREEZE,
+            Hashing.KIND_EXIT
+        ];
+        assertEq(p.length, kinds.length);
+        for (uint256 i; i < kinds.length; ++i) {
+            assertEq(p[i].kind, kinds[i]);
+        }
+        assertEq(p[0].to, alice);
+        assertEq(p[1].to, address(0));
+        assertEq(p[4].ref, keccak256("invoice 7"));
+        assertTrue(p[5].blind != 0);
+        assertEq(p[5].blind, vm.parseJsonBytes32(json, ".batch.guardianBlind"));
+
+        _opens(h, p, 1, ".batch.proofs.void", ".batch.payouts.void", Hashing.inboxTxHash(p[1].inboxIndex));
+        bytes32 exitHash =
+            Hashing.userTxHash(Texts.userTx(rollup, p[6].kind, p[6].from, p[6].to, p[6].amount, p[6].nonce, p[6].ref), p[6].signature);
+        _opens(h, p, 6, ".batch.proofs.exit", ".batch.payouts.exit", exitHash);
     }
 
-    /// The fraud proof the library's watcher built for a forced exit treated as a no-op.
-    function test_fraudProof() public view {
-        StateOpening memory pre = StateOpening(
-            vm.parseJsonBytes32(json, ".fraud.pre.accountsRoot"),
-            vm.parseJsonUint(json, ".fraud.pre.supply"),
-            vm.parseJsonUint(json, ".fraud.pre.exited")
-        );
-        StateOpening memory post = StateOpening(
-            vm.parseJsonBytes32(json, ".fraud.post.accountsRoot"),
-            vm.parseJsonUint(json, ".fraud.post.supply"),
-            vm.parseJsonUint(json, ".fraud.post.exited")
-        );
+    function _opens(
+        BatchHeader memory h,
+        PlainTransition[] memory p,
+        uint256 i,
+        string memory proofPath,
+        string memory payoutPath,
+        bytes32 txHash
+    ) internal view {
+        bytes32 pre = Hashing.state(p[i - 1].accountsRoot, p[i - 1].supply, p[i - 1].exited);
+        bytes32 post = Hashing.state(p[i].accountsRoot, p[i].supply, p[i].exited);
         Opening memory o = Opening(
-            uint32(vm.parseJsonUint(json, ".fraud.opening.index")),
-            vm.parseJsonBytes32(json, ".fraud.opening.txHash"),
-            vm.parseJsonBytes32(json, ".fraud.opening.preState"),
-            vm.parseJsonBytes32(json, ".fraud.opening.postState"),
-            vm.parseJsonAddress(json, ".fraud.opening.payTo"),
-            vm.parseJsonUint(json, ".fraud.opening.payAmount"),
-            vm.parseJsonBytes32Array(json, ".fraud.opening.proof")
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint32(i), txHash, pre, post, p[i].payTo, p[i].payAmount, p[i].blind, vm.parseJsonBytes32Array(json, proofPath)
         );
-        AccountProof memory first = AccountProof(
-            vm.parseJsonAddress(json, ".fraud.first.account"),
-            vm.parseJsonUint(json, ".fraud.first.balance"),
-            uint64(vm.parseJsonUint(json, ".fraud.first.nonce")),
-            vm.parseJsonBytes32Array(json, ".fraud.first.siblings")
-        );
-        uint64 index = uint64(vm.parseJsonUint(json, ".fraud.inboxIndex"));
-        TransitionContext memory ctx = TransitionContext({
+        assertEq(adjudicator.openingRoot(o, h.txCount), h.transitionsRoot);
+        assertEq(o.payTo, vm.parseJsonAddress(json, string.concat(payoutPath, ".to")));
+        assertEq(o.payAmount, vm.parseJsonUint(json, string.concat(payoutPath, ".amount")));
+    }
+
+    function context(string memory lie, uint32 txCount, uint64 inboxEnd, InboxView memory entry)
+        internal
+        view
+        returns (TransitionContext memory)
+    {
+        return TransitionContext({
             rollup: rollup,
             signingPrefix: bytes.concat("qorechain-msg-v1|", bytes(vm.parseJsonString(json, ".chainId")), "|"),
             batch: BatchView(
                 Hashing.GENESIS,
-                vm.parseJsonBytes32(json, ".fraud.postState"),
-                vm.parseJsonBytes32(json, ".fraud.transitionsRoot"),
-                2,
+                vm.parseJsonBytes32(json, string.concat(lie, ".postState")),
+                vm.parseJsonBytes32(json, string.concat(lie, ".transitionsRoot")),
+                txCount,
                 4,
-                6
+                inboxEnd,
+                TIME
             ),
-            entry: InboxView(Hashing.KIND_FORCED_EXIT, alice, dave, 1 ether, 0),
+            entry: entry,
             senderKeyHash: 0,
-            minExit: 0.1 ether
+            minExit: 0.1 ether,
+            policyDelay: DELAY
         });
-        TxBody memory body = TxBody(Hashing.KIND_FORCED_EXIT, alice, dave, 1 ether, 0, index, "");
-        AccountProof memory unused = AccountProof(address(0), 0, 0, new bytes32[](160));
-        assertEq(adjudicator.checkTransition(ctx, o, pre, post, body, first, unused, ""), Fraud.WRONG_POST_STATE);
+    }
+
+    /// The library watcher's proof against a forced exit treated as a no-op.
+    function test_fraud_forcedNoop() public view {
+        string memory lie = ".fraud.forcedNoop";
+        AccountProof memory first = AccountProof(
+            vm.parseJsonAddress(json, string.concat(lie, ".first.account")),
+            vm.parseJsonUint(json, string.concat(lie, ".first.balance")),
+            uint64(vm.parseJsonUint(json, string.concat(lie, ".first.nonce"))),
+            vm.parseJsonBytes32(json, string.concat(lie, ".first.blind")),
+            policyAt(string.concat(lie, ".first.policy")),
+            vm.parseJsonBytes32Array(json, string.concat(lie, ".first.siblings"))
+        );
+        TransitionContext memory ctx =
+            context(lie, 2, 6, InboxView(Hashing.KIND_FORCED, Hashing.KIND_EXIT, alice, dave, 1 ether, 0, 0));
+        uint64 index = uint64(vm.parseJsonUint(json, string.concat(lie, ".inboxIndex")));
+        TxBody memory body = TxBody(Hashing.KIND_FORCED, address(0), address(0), 0, 0, 0, index, "", 0);
+        uint8 verdict = adjudicator.checkTransition(
+            ctx,
+            openingAt(string.concat(lie, ".opening")),
+            stateAt(string.concat(lie, ".pre")),
+            stateAt(string.concat(lie, ".post")),
+            body,
+            first,
+            unusedProof(),
+            ""
+        );
+        assertEq(verdict, Fraud.WRONG_POST_STATE);
+    }
+
+    /// The library watcher's proof against a deposit credited to an account its commitment does not name.
+    function test_fraud_badOpening() public view {
+        string memory lie = ".fraud.badOpening";
+        bytes32 saltA = vm.parseJsonBytes32(json, ".hashes.saltA");
+        TransitionContext memory ctx = context(
+            lie,
+            1,
+            5,
+            InboxView(Hashing.KIND_DEPOSIT, 0, alice, address(0), 3 ether, 0, Hashing.commitment(alice, saltA))
+        );
+        TxBody memory body = TxBody(Hashing.KIND_DEPOSIT, address(0), bob, 0, 0, 0, 4, "", saltA);
+        uint8 verdict = adjudicator.checkTransition(
+            ctx,
+            openingAt(string.concat(lie, ".opening")),
+            stateAt(string.concat(lie, ".pre")),
+            stateAt(string.concat(lie, ".post")),
+            body,
+            unusedProof(),
+            unusedProof(),
+            ""
+        );
+        assertEq(verdict, Fraud.INVALID_TX);
     }
 }

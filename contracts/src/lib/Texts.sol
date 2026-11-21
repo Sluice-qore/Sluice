@@ -3,8 +3,8 @@ pragma solidity ^0.8.28;
 
 import {BatchHeader} from "../Types.sol";
 
-/// @notice The texts users, the sequencer, watchers and the auditor sign (SPEC.md sections 7 to 9
-/// and 14). The caller prepends QoreChain's message-signing prefix.
+/// @notice The texts users, the sequencer, watchers and the auditor sign (SPEC.md sections 8 to
+/// 10, 14 and 16). The caller prepends QoreChain's message-signing prefix.
 library Texts {
     bytes16 private constant HEX = "0123456789abcdef";
 
@@ -41,26 +41,64 @@ library Texts {
         }
     }
 
-    function transfer(address rollup, address from, address to, uint256 amount, uint64 nonce)
+    /// @notice A user transaction's text (SPEC.md section 8); forced transactions carry the same.
+    function userTx(address rollup, uint8 kind, address from, address to, uint256 amount, uint64 nonce, bytes32 ref)
         internal
         pure
         returns (bytes memory)
     {
-        return _userTx(rollup, "transfer", from, to, amount, nonce);
+        return bytes.concat(
+            "exitgov:tx:v3\nrollup:",
+            addr(rollup),
+            "\nkind:",
+            kindName(kind),
+            "\nfrom:",
+            addr(from),
+            "\nto:",
+            addr(to),
+            "\namount:",
+            dec(amount),
+            "\nnonce:",
+            dec(nonce),
+            "\nref:",
+            b32(ref)
+        );
     }
 
-    /// @dev Also the text a forced exit carries.
-    function exit(address rollup, address from, address to, uint256 amount, uint64 nonce)
+    function kindName(uint8 kind) internal pure returns (bytes memory) {
+        if (kind == 2) return "transfer";
+        if (kind == 3) return "exit";
+        if (kind == 5) return "policy";
+        if (kind == 6) return "freeze";
+        if (kind == 7) return "unfreeze";
+        if (kind == 8) return "cancel";
+        return "unknown";
+    }
+
+    function promiseText(address rollup, bytes32 txHash, address to, uint256 amount, uint64 batchIndex, uint64 by)
         internal
         pure
         returns (bytes memory)
     {
-        return _userTx(rollup, "exit", from, to, amount, nonce);
+        return bytes.concat(
+            "exitgov:promise:v1\nrollup:",
+            addr(rollup),
+            "\ntx:",
+            b32(txHash),
+            "\nto:",
+            addr(to),
+            "\namount:",
+            dec(amount),
+            "\nbatch:",
+            dec(batchIndex),
+            "\nby:",
+            dec(by)
+        );
     }
 
     function batch(address rollup, BatchHeader memory h) internal pure returns (bytes memory) {
         bytes memory head = bytes.concat(
-            "exitgov:batch:v2\nrollup:",
+            "exitgov:batch:v3\nrollup:",
             addr(rollup),
             "\nindex:",
             dec(h.index),
@@ -83,6 +121,8 @@ library Texts {
             dec(h.inboxStart),
             "..",
             dec(h.inboxEnd),
+            "\ntime:",
+            dec(h.time),
             "\ndata:",
             b32(h.dataHash),
             "\nplain:",
@@ -137,27 +177,6 @@ library Texts {
     function veto(address rollup, address watcher, uint256 claimId) internal pure returns (bytes memory) {
         return bytes.concat(
             "exitgov:veto:v1\nrollup:", addr(rollup), "\nwatcher:", addr(watcher), "\nclaim:", dec(claimId)
-        );
-    }
-
-    function _userTx(address rollup, bytes memory kind, address from, address to, uint256 amount, uint64 nonce)
-        private
-        pure
-        returns (bytes memory)
-    {
-        return bytes.concat(
-            "exitgov:tx:v2\nrollup:",
-            addr(rollup),
-            "\nkind:",
-            kind,
-            "\nfrom:",
-            addr(from),
-            "\nto:",
-            addr(to),
-            "\namount:",
-            dec(amount),
-            "\nnonce:",
-            dec(nonce)
         );
     }
 }

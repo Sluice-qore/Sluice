@@ -1,6 +1,7 @@
 import { bytesToHex, decodeAbiParameters } from "viem";
 import {
-  bodyOf,
+  commitment,
+  depositTxHash,
   inboxTxHash,
   plainTransitionAbi,
   plaintextHash,
@@ -12,9 +13,9 @@ import {
   userTxHash,
   userTxOf,
 } from "./hashing.js";
-import { invalidReason, RollupState } from "./state.js";
+import { RollupState } from "./state.js";
 import type { Rules } from "./state.js";
-import { KIND_DEPOSIT, KIND_FORCED_EXIT } from "./types.js";
+import { isInbox, KIND_DEPOSIT, KIND_FORCED } from "./types.js";
 import type { AccountProof, Address, BatchHeader, Hex, InboxEntry, StateOpening, Step, TxBody } from "./types.js";
 
 export const LINK_START = 1;
@@ -28,10 +29,12 @@ export interface Opening {
   postState: Hex;
   payTo: Address;
   payAmount: bigint;
+  blind: Hex;
   proof: Hex[];
 }
 
 export interface PlainEntry extends TxBody {
+  blind: Hex;
   accountsRoot: Hex;
   supply: bigint;
   exited: bigint;
@@ -39,9 +42,16 @@ export interface PlainEntry extends TxBody {
   payAmount: bigint;
 }
 
+/** A payout a final batch records, and the account it came from. */
+export interface Payout {
+  opening: Opening;
+  /** The exit's sender, the forced transaction's signer, or a void deposit's depositor. */
+  from: Address;
+}
+
 /** What the watcher should do about a batch. Each challenge maps to one contract call. */
 export type Verdict =
-  | { kind: "ok"; next: RollupState; payouts: Opening[] }
+  | { kind: "ok"; next: RollupState; payouts: Payout[] }
   | { kind: "unavailable"; reason: string }
   | { kind: "challengeData"; salt: Hex; plaintext: Hex; reason: string }
   | { kind: "challengeLink"; link: number; x: Opening; y: Opening; reason: string }
@@ -69,10 +79,24 @@ export function headerState(h: BatchHeader): StateOpening {
   return { accountsRoot: h.accountsRoot, supply: h.supply, exited: h.exited };
 }
 
-const same = (s: StateOpening, e: PlainEntry) =>
+const credited = (e: PlainEntry) => BigInt(e.to) !== 0n;
+
+/** The transaction hash a plaintext entry claims; undefined for an unknown kind. */
+function plainTxHash(rollup: Address, e: PlainEntry): Hex | undefined {
+  if (e.kind === KIND_DEPOSIT) return credited(e) ? depositTxHash(e.inboxIndex, e.to, e.salt) : inboxTxHash(e.inboxIndex);
+  if (e.kind === KIND_FORCED) return inboxTxHash(e.inboxIndex);
+  const user = userTxOf(e);
+  return user && userTxHash(txText(rollup, user), e.signature);
+}
+
+const sameState = (s: StateOpening, e: PlainEntry) =>
   s.accountsRoot === e.accountsRoot && s.supply === e.supply && s.exited === e.exited;
-const samePayout = (step: Step, e: PlainEntry) =>
-  step.payTo.toLowerCase() === e.payTo.toLowerCase() && step.payAmount === e.payAmount;
+const sameOutcome = (step: Step, e: PlainEntry) =>
+  sameState(step.post, e) &&
+  step.payTo.toLowerCase() === e.payTo.toLowerCase() &&
+  step.payAmount === e.payAmount &&
+  // A created leaf has a nonzero blind; a transition that creates none records 0.
+  (step.created ? BigInt(e.blind) !== 0n : BigInt(e.blind) === 0n);
 
 /**
  * Re-checks a batch against the trusted state at its prevState and returns the cheapest
@@ -101,13 +125,10 @@ export function checkBatch(args: {
   const hashes: Hex[] = [];
   let pre = header.prevState;
   for (const [i, e] of entries.entries()) {
-    const user = userTxOf(e);
-    let h: Hex;
-    if (e.kind === KIND_DEPOSIT || e.kind === KIND_FORCED_EXIT) h = inboxTxHash(e.inboxIndex);
-    else if (user) h = userTxHash(txText(rules.rollup, user), e.signature);
-    else return data(`unknown kind ${e.kind} at ${i}`);
+    const h = plainTxHash(rules.rollup, e);
+    if (!h) return data(`unknown kind ${e.kind} at ${i}`);
     const post = stateDigest(e);
-    leaves.push(transitionLeaf(i, h, pre, post, e.payTo, e.payAmount));
+    leaves.push(transitionLeaf(i, h, pre, post, e.payTo, e.payAmount, e.blind));
     posts.push(post);
     hashes.push(h);
     pre = post;
@@ -121,6 +142,7 @@ export function checkBatch(args: {
     postState: posts[i]!,
     payTo: entries[i]!.payTo,
     payAmount: entries[i]!.payAmount,
+    blind: entries[i]!.blind,
     proof: transitionProof(leaves, i),
   });
   const last = entries.length - 1;
@@ -131,7 +153,7 @@ export function checkBatch(args: {
   const state = args.state.clone();
   if (state.digest() !== header.prevState) throw new Error("watcher state is not at the batch's prevState");
   const nIn = Number(header.inboxEnd - header.inboxStart);
-  const payouts: Opening[] = [];
+  const payouts: Payout[] = [];
 
   for (const [i, e] of entries.entries()) {
     const unused = state.unusedProof();
@@ -141,7 +163,7 @@ export function checkBatch(args: {
       opening: opening(i),
       pre: preOpening,
       post: { accountsRoot: e.accountsRoot, supply: e.supply, exited: e.exited },
-      body: bodyOf(userTxOf(e) ?? inboxOf(e)),
+      body: { kind: e.kind, from: e.from, to: e.to, amount: e.amount, nonce: e.nonce, ref: e.ref, inboxIndex: e.inboxIndex, signature: e.signature, salt: e.salt },
       first,
       second,
       pubkey,
@@ -149,38 +171,36 @@ export function checkBatch(args: {
     });
 
     let step: Step;
-    if (e.kind === KIND_DEPOSIT || e.kind === KIND_FORCED_EXIT) {
+    let pubkey: Hex = "0x";
+    if (e.kind === KIND_DEPOSIT || e.kind === KIND_FORCED) {
       const entry = i < nIn && e.inboxIndex === header.inboxStart + BigInt(i) ? args.inbox(e.inboxIndex) : undefined;
-      if (!entry) return fault("not the inbox entry this position must hold", unused, unused, "0x");
-      step = state.applyInbox(entry);
-      if (!same(step.post, e) || !samePayout(step, e)) return fault("wrong state or payout", step.first, unused, "0x");
+      if (!entry) return fault("not the inbox entry this position must hold", unused, unused, pubkey);
+      if (credited(e)) {
+        if (entry.kind !== KIND_DEPOSIT || commitment(e.to, e.salt) !== entry.data) {
+          return fault("a deposit credited without an opening of its commitment", unused, unused, pubkey);
+        }
+        step = state.applyInbox({ ...entry, opening: { recipient: e.to, salt: e.salt } }, header.time, e.blind, rules);
+      } else {
+        step = state.applyInbox({ ...entry, opening: undefined }, header.time, e.blind, rules);
+      }
     } else {
       const tx = userTxOf(e)!;
       const key = rules.boundKey(tx.from);
-      const pubkey: Hex = key ? bytesToHex(key) : "0x";
+      pubkey = key ? bytesToHex(key) : "0x";
       if (i < nIn) return fault("a user transaction where an inbox entry must be", unused, unused, pubkey);
-      const reason = invalidReason(tx, state.get(tx.from), rules);
-      if (reason) return fault(reason, state.proof(tx.from), unused, pubkey);
-      step = state.applyUser(tx, rules);
-      if (!same(step.post, e) || !samePayout(step, e)) {
-        return fault("wrong state or payout", step.first, step.second ?? unused, pubkey);
+      const why = state.reason(tx, header.time, rules, true);
+      if (why) {
+        const p = state.challengeProofs(tx, header.time);
+        return fault(why, p.first, p.second, pubkey);
       }
+      step = state.applyUser(tx, header.time, e.blind, rules);
     }
-    if (step.payAmount > 0n) payouts.push(opening(i));
+    if (!sameOutcome(step, e)) return fault("wrong state, payout or blind", step.first, step.second ?? unused, pubkey);
+    if (step.payAmount > 0n) payouts.push({ opening: opening(i), from: payerOf(step) });
   }
   return { kind: "ok", next: state, payouts };
 }
 
-/** The inbox fields a plaintext entry carries, for building a fraud proof's body. */
-function inboxOf(e: PlainEntry): InboxEntry {
-  const deposit = e.kind === KIND_DEPOSIT;
-  return {
-    kind: deposit ? KIND_DEPOSIT : KIND_FORCED_EXIT,
-    index: e.inboxIndex,
-    account: deposit ? e.to : e.from,
-    to: deposit ? e.from : e.to,
-    amount: e.amount,
-    nonce: e.nonce,
-    time: 0n,
-  };
+function payerOf(step: Step): Address {
+  return (isInbox(step.tx) ? step.tx.account : step.tx.from).toLowerCase() as Address;
 }

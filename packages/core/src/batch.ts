@@ -16,13 +16,23 @@ export interface DraftBatch {
 
 /**
  * Applies the given inbox entries, then every valid user transaction while there is room, to
- * `state` (mutated). Invalid transactions are left out and reported, as the sequencer must not
- * include them.
+ * `state` (mutated), at batch time `time`. Invalid transactions are left out and reported, as the
+ * sequencer must not include them. `blind` gives each step a fresh random value, used only if the
+ * step creates a leaf.
  */
 export function draftBatch(
   state: RollupState,
   rules: Rules,
-  args: { index: bigint; inboxStart: bigint; inbox: InboxEntry[]; txs: UserTx[]; salt: Hex; maxTxs: number },
+  args: {
+    index: bigint;
+    inboxStart: bigint;
+    inbox: InboxEntry[];
+    txs: UserTx[];
+    salt: Hex;
+    maxTxs: number;
+    time: bigint;
+    blind: () => Hex;
+  },
 ): DraftBatch {
   if (args.inbox.length > args.maxTxs) throw new Error("more inbox entries than a batch holds");
   const prevState = state.digest();
@@ -30,12 +40,12 @@ export function draftBatch(
   const rejected: DraftBatch["rejected"] = [];
   args.inbox.forEach((e, i) => {
     if (e.index !== args.inboxStart + BigInt(i)) throw new Error("inbox entries out of order");
-    steps.push(state.applyInbox(e));
+    steps.push(state.applyInbox(e, args.time, args.blind(), rules));
   });
   for (const tx of args.txs) {
     if (steps.length >= args.maxTxs) break;
     try {
-      steps.push(state.applyUser(tx, rules));
+      steps.push(state.applyUser(tx, args.time, args.blind(), rules));
     } catch (e) {
       if (!(e instanceof InvalidTx)) throw e;
       rejected.push({ tx, reason: e.message });
@@ -57,6 +67,7 @@ export function draftBatch(
       txCount: steps.length,
       inboxStart: args.inboxStart,
       inboxEnd: args.inboxStart + BigInt(args.inbox.length),
+      time: args.time,
       plaintextHash: plaintextHash(args.salt, plaintext),
     },
     steps,

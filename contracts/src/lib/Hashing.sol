@@ -1,27 +1,63 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.28;
 
-/// @notice Account tree, state, transaction and transition hashes (SPEC.md sections 5 to 8).
+import {Policy} from "../Types.sol";
+
+/// @notice Account tree, state, transaction and transition hashes (SPEC.md sections 5 to 9).
 library Hashing {
     uint256 internal constant SMT_DEPTH = 160;
 
     uint8 internal constant KIND_DEPOSIT = 1;
     uint8 internal constant KIND_TRANSFER = 2;
     uint8 internal constant KIND_EXIT = 3;
-    uint8 internal constant KIND_FORCED_EXIT = 4;
+    uint8 internal constant KIND_FORCED = 4;
+    uint8 internal constant KIND_POLICY = 5;
+    uint8 internal constant KIND_FREEZE = 6;
+    uint8 internal constant KIND_UNFREEZE = 7;
+    uint8 internal constant KIND_CANCEL = 8;
 
-    bytes32 internal constant GENESIS = keccak256(abi.encodePacked("EG.state.v2", bytes32(0), uint256(0), uint256(0)));
+    bytes32 internal constant GENESIS = keccak256(abi.encodePacked("EG.state.v3", bytes32(0), uint256(0), uint256(0)));
 
     error BadProofLength(uint256 expected, uint256 got);
 
+    function isUserKind(uint8 kind) internal pure returns (bool) {
+        return kind == KIND_TRANSFER || kind == KIND_EXIT || (kind >= KIND_POLICY && kind <= KIND_CANCEL);
+    }
+
+    /// @dev The default policy hashes to 0.
+    function policyHash(Policy memory p) internal pure returns (bytes32) {
+        if (
+            p.cap == 0 && p.allowance == 0 && p.last == 0 && p.guardian == address(0) && !p.frozen && !p.pending
+                && p.pendingCap == 0 && p.pendingGuardian == address(0) && p.pendingAt == 0
+        ) return bytes32(0);
+        return keccak256(
+            abi.encodePacked(
+                "EG.policy.v3",
+                p.cap,
+                p.allowance,
+                p.last,
+                p.guardian,
+                p.frozen,
+                p.pending,
+                p.pendingCap,
+                p.pendingGuardian,
+                p.pendingAt
+            )
+        );
+    }
+
     /// @dev The empty account hashes to 0, so the empty tree has root 0.
-    function accountLeaf(address account, uint256 balance, uint64 nonce) internal pure returns (bytes32) {
-        if (balance == 0 && nonce == 0) return bytes32(0);
-        return keccak256(abi.encodePacked("EG.acct.v2", account, balance, nonce));
+    function accountLeaf(address account, uint256 balance, uint64 nonce, bytes32 blind, bytes32 policy)
+        internal
+        pure
+        returns (bytes32)
+    {
+        if (balance == 0 && nonce == 0 && policy == 0) return bytes32(0);
+        return keccak256(abi.encodePacked("EG.acct.v3", account, balance, nonce, blind, policy));
     }
 
     function state(bytes32 root, uint256 supply, uint256 exited) internal pure returns (bytes32) {
-        return keccak256(abi.encodePacked("EG.state.v2", root, supply, exited));
+        return keccak256(abi.encodePacked("EG.state.v3", root, supply, exited));
     }
 
     function pair(bytes32 a, bytes32 b) internal pure returns (bytes32 h) {
@@ -50,12 +86,21 @@ library Hashing {
         }
     }
 
+    function commitment(address recipient, bytes32 salt) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked("EG.cm.v3", recipient, salt));
+    }
+
+    /// @dev A forced transaction or a void deposit.
     function inboxTxHash(uint64 inboxIndex) internal pure returns (bytes32) {
-        return keccak256(abi.encodePacked("EG.in.v2", inboxIndex));
+        return keccak256(abi.encodePacked("EG.in.v3", inboxIndex));
+    }
+
+    function depositTxHash(uint64 inboxIndex, address recipient, bytes32 salt) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked("EG.dep.v3", inboxIndex, recipient, salt));
     }
 
     function userTxHash(bytes memory text, bytes memory signature) internal pure returns (bytes32) {
-        return keccak256(abi.encodePacked("EG.utx.v2", keccak256(text), keccak256(signature)));
+        return keccak256(abi.encodePacked("EG.utx.v3", keccak256(text), keccak256(signature)));
     }
 
     function transitionLeaf(
@@ -64,9 +109,10 @@ library Hashing {
         bytes32 preState,
         bytes32 postState,
         address payTo,
-        uint256 payAmount
+        uint256 payAmount,
+        bytes32 blind
     ) internal pure returns (bytes32) {
-        return keccak256(abi.encodePacked("EG.tr.v2", index, txHash, preState, postState, payTo, payAmount));
+        return keccak256(abi.encodePacked("EG.tr.v3", index, txHash, preState, postState, payTo, payAmount, blind));
     }
 
     /// @dev ceil(log2(n)); 0 for n <= 1.

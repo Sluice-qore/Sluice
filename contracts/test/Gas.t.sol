@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {console} from "forge-std/Test.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
 import {AccountProof, Opening, PlainTransition} from "../src/Types.sol";
+import {Hashing} from "../src/lib/Hashing.sol";
 import {Texts} from "../src/lib/Texts.sol";
 import {Harness} from "./utils/Harness.sol";
 
@@ -64,7 +65,7 @@ contract GasTest is Harness {
         PlainTransition[] memory p = abi.decode(b.plaintext, (PlainTransition[]));
         p[15].amount = 2 ether;
         b.plaintext = abi.encode(p);
-        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v2", b.salt, b.plaintext));
+        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v3", b.salt, b.plaintext));
         b.signature = signHeader(b.header);
         submit(b);
         bytes memory cd = abi.encodeCall(ExitGovernor.challengeData, (1, b.salt, b.plaintext));
@@ -86,7 +87,10 @@ contract GasTest is Harness {
     function test_gas_userPaths() public {
         fundedAndFinal(5 ether, 1 ether);
         bytes memory sig = sign(alice, exitText(alice, dave, 1 ether, 0));
-        cost("forceExit", abi.encodeCall(ExitGovernor.forceExit, (alice, dave, 1 ether, 0, pk(alice), sig)));
+        cost(
+            "forceTx, exit",
+            abi.encodeCall(ExitGovernor.forceTx, (Hashing.KIND_EXIT, alice, dave, 1 ether, 0, 0, pk(alice), sig))
+        );
 
         Step memory f = stepInbox(2);
         Step memory e = stepExit(bob, dave, 0.5 ether);
@@ -103,6 +107,6 @@ contract GasTest is Harness {
         vm.warp(block.timestamp + 7200);
         gov.openHatch();
         AccountProof memory p = proofOf(alice);
-        cost("hatchExit", abi.encodeCall(ExitGovernor.hatchExit, (alice, p.balance, p.nonce, p.siblings)));
+        cost("hatchExit", abi.encodeCall(ExitGovernor.hatchExit, (p)));
     }
 }

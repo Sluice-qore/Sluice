@@ -3,9 +3,9 @@ import type { PublicClient } from "viem";
 import { exitGovernorAbi } from "./abi.js";
 import type { Opening } from "./fraud.js";
 import { headerState } from "./fraud.js";
-import { accountLeaf, accountsRootFrom, stateDigest, transitionLeaf, transitionsRootFrom } from "./hashing.js";
+import { accountLeaf, accountsRootFrom, policyHash, referenceHash, stateDigest, transitionLeaf, transitionsRootFrom, userTxHash } from "./hashing.js";
 import { verifyText } from "./mldsa.js";
-import { batchText } from "./texts.js";
+import { batchText, transferText } from "./texts.js";
 import type { AccountProof, Address, BatchHeader, Hex } from "./types.js";
 
 // Chain reads shared by the services (Node) and the web page (browser). Only the public EVM
@@ -47,18 +47,31 @@ export async function submittedBatches(client: PublicClient, rollup: Address, fr
   return out;
 }
 
+/** A transfer as its payer signed it, with the reference text whose hash it carries (SPEC section 18). */
+export interface Payment {
+  opening: Opening;
+  from: Address;
+  to: Address;
+  amount: bigint;
+  nonce: bigint;
+  reference: string;
+  signature: Hex;
+  pubkey: Hex;
+}
+
 /**
- * A settlement receipt (SPEC section 16): a signed batch header plus either an account's leaf
- * (its balance and nonce in that batch) or a transition opening (a payout the batch records).
+ * A receipt (SPEC section 18): a signed batch header plus an account's leaf (its balance and
+ * rules in that batch), a transition opening (a payout the batch records), or a signed transfer
+ * and its opening (a proof of payment).
  */
 export type Receipt = {
-  version: "exitgov-receipt-v2";
+  version: "exitgov-receipt-v3";
   chainId: string;
   evmChainId: number;
   rollup: Address;
   batch: BatchHeader & { submitTx: Hex; block: bigint };
   sequencer: { address: Address; pubkey: Hex; signature: Hex };
-} & ({ kind: "account"; account: AccountProof } | { kind: "payout"; payout: Opening });
+} & ({ kind: "account"; account: AccountProof } | { kind: "payout"; payout: Opening } | { kind: "payment"; payment: Payment });
 
 /** Receipts are JSON with bigints written as "123n", the way the services write their state. */
 export const receiptJson = (r: Receipt) => JSON.stringify(r, (_, x) => (typeof x === "bigint" ? `${x}n` : x), 2);
@@ -71,24 +84,27 @@ export async function buildReceipt(
   args: { rollup: Address; chainId: string; deployBlock: bigint; batch: bigint } & (
     | { account: AccountProof }
     | { payout: Opening }
+    | { payment: Payment }
   ),
 ): Promise<Receipt> {
   const live = (await submittedBatches(client, args.rollup, args.deployBlock)).filter((x) => x.header.index === args.batch).at(-1);
   if (!live) throw new Error(`batch ${args.batch} was never submitted`);
   const sequencer = (await client.readContract({ address: args.rollup, abi: exitGovernorAbi, functionName: "sequencer" })) as Address;
   const base = {
-    version: "exitgov-receipt-v2" as const,
+    version: "exitgov-receipt-v3" as const,
     chainId: args.chainId,
     evmChainId: await client.getChainId(),
     rollup: args.rollup,
     batch: { ...live.header, submitTx: live.txHash, block: live.block },
     sequencer: { address: sequencer.toLowerCase() as Address, pubkey: live.pubkey, signature: live.signature },
   };
-  return "account" in args ? { ...base, kind: "account", account: args.account } : { ...base, kind: "payout", payout: args.payout };
+  if ("account" in args) return { ...base, kind: "account", account: args.account };
+  if ("payout" in args) return { ...base, kind: "payout", payout: args.payout };
+  return { ...base, kind: "payment", payment: args.payment };
 }
 
 export interface Check {
-  id: "signature" | "key" | "live" | "final" | "proof";
+  id: "signature" | "key" | "live" | "final" | "proof" | "payer";
   name: string;
   ok: boolean;
   detail: string;
@@ -139,23 +155,48 @@ export async function verifyReceipt(client: PublicClient, r: Receipt): Promise<C
   const final = live && ((await read("isFinal", [BigInt(h.index)])) as boolean);
   out.push({ id: "final", name: "the batch is final", ok: final, detail: final ? "challenge window over" : live ? "still challengeable" : "not live" });
 
+  const openingOk = (o: Opening) =>
+    o.index < h.txCount &&
+    transitionsRootFrom(
+      transitionLeaf(o.index, o.txHash, o.preState, o.postState, o.payTo, BigInt(o.payAmount), o.blind),
+      o.index,
+      o.proof,
+    ) === h.transitionsRoot;
+
   if (r.kind === "account") {
     const a = r.account;
-    const root = accountsRootFrom(a.account, accountLeaf(a.account, BigInt(a.balance), BigInt(a.nonce)), a.siblings);
+    const leaf = accountLeaf(a.account, BigInt(a.balance), BigInt(a.nonce), a.blind, policyHash(a.policy));
+    const cap = BigInt(a.policy.cap);
     out.push({
       id: "proof",
       name: "the account's state proves against the batch",
-      ok: root === h.accountsRoot,
-      detail: `balance ${formatEther(BigInt(a.balance))} QOR, nonce ${a.nonce}`,
+      ok: accountsRootFrom(a.account, leaf, a.siblings) === h.accountsRoot,
+      detail: `balance ${formatEther(BigInt(a.balance))} QOR, nonce ${a.nonce}${cap > 0n ? `, cap ${formatEther(cap)} QOR an hour` : ""}${a.policy.frozen ? ", frozen" : ""}`,
     });
-  } else {
+  } else if (r.kind === "payout") {
     const p = r.payout;
-    const leaf = transitionLeaf(p.index, p.txHash, p.preState, p.postState, p.payTo, BigInt(p.payAmount));
     out.push({
       id: "proof",
       name: "the payout is a transition of the batch",
-      ok: BigInt(p.payAmount) > 0n && p.index < h.txCount && transitionsRootFrom(leaf, p.index, p.proof) === h.transitionsRoot,
+      ok: BigInt(p.payAmount) > 0n && openingOk(p),
       detail: `${formatEther(BigInt(p.payAmount))} QOR to ${p.payTo}, transition ${p.index}`,
+    });
+  } else {
+    const p = r.payment;
+    const ref = referenceHash(p.reference);
+    const text = transferText(r.rollup, p.from, p.to, BigInt(p.amount), BigInt(p.nonce), ref);
+    const payerBound = (await read("keyHash", [p.from])) as Hex;
+    out.push({
+      id: "payer",
+      name: "the payer signed this payment with its bound ML-DSA-87 key",
+      ok: verifyText(hexToBytes(p.pubkey), r.chainId, text, p.signature) && payerBound === keccak256(p.pubkey),
+      detail: `${p.from} pays ${formatEther(BigInt(p.amount))} QOR to ${p.to} for "${p.reference}"`,
+    });
+    out.push({
+      id: "proof",
+      name: "the payment is a transition of the batch",
+      ok: p.opening.txHash === userTxHash(text, p.signature) && openingOk(p.opening),
+      detail: `transition ${p.opening.index}`,
     });
   }
   return out;

@@ -116,7 +116,7 @@ policyHash = 0x00…00   for the default policy (every field zero or false)
 
 Policies use the batch's time `now` (section 9). Three operations, in this order where they apply:
 
-- **settle:** if `pending` and `now >= pendingAt`, apply the waiting change: `setCap(pendingCap)`, `guardian = pendingGuardian`, `frozen = false`, and clear the pending fields.
+- **settle:** if `pending` and `now >= pendingAt`, apply the waiting change as of the time it took effect: `setCap(pendingCap)` at time `pendingAt`, `guardian = pendingGuardian`, `frozen = false`, and clear the pending fields. A raised cap does not hand out its new allowance at once: the allowance refills toward it from `pendingAt`.
 - **refill:** if `cap != 0`, `allowance = min(cap, allowance + cap * (now - last) / 3600)` and `last = now`.
 - **setCap(c):** refill; then if `c == 0`, set `cap`, `allowance` and `last` to 0; else if `cap == 0`, set `cap = c`, `allowance = c`, `last = now`; else set `cap = c` and `allowance = min(allowance, c)`.
 
@@ -125,10 +125,10 @@ Policies use the batch's time `now` (section 9). Three operations, in this order
 **A POLICY transaction** names a new cap `c` and a new guardian `g`, with `g != from`. After settling, the change is immediate if it only tightens:
 
 ```
-tightens = !frozen and c != 0 and (cap == 0 or c <= cap) and (guardian == 0 or g == guardian)
+tightens = !frozen and (cap == 0 or (c != 0 and c <= cap)) and (guardian == 0 or g == guardian)
 ```
 
-Then `setCap(c)`, `guardian = g`, and any waiting change is cleared. Otherwise the change waits: `pending = true`, `pendingCap = c`, `pendingGuardian = g`, `pendingAt = now + policyDelay`, replacing any change already waiting. So lowering the cap and adding a first guardian are immediate; raising or removing the cap, changing or removing the guardian, and anything the owner does while frozen wait `policyDelay`. A waiting change also unfreezes the account when it takes effect. That is the owner's way out if the guardian disappears.
+Then `setCap(c)`, `guardian = g`, and any waiting change is cleared. Otherwise the change waits: `pending = true`, `pendingCap = c`, `pendingGuardian = g`, `pendingAt = now + policyDelay`, replacing any change already waiting. So setting a first cap, lowering the cap and adding a first guardian are immediate; raising or removing the cap, changing or removing the guardian, and anything the owner does while frozen wait `policyDelay`. A waiting change also unfreezes the account when it takes effect. That is the owner's way out if the guardian disappears.
 
 **The guardian** may, after settling, freeze the account (`frozen = true`), unfreeze it, or cancel the waiting change. It cannot spend, and it cannot change the cap.
 
@@ -308,7 +308,7 @@ Anyone may challenge a live batch that is not final yet. A failed challenge reve
 | `challengeData` | The revealed plaintext (with its salt) hashes to `plaintextHash` but does not rebuild `transitionsRoot` and `txCount` |
 | `rejectUnrevealed` | A reveal was demanded and its deadline passed without one |
 
-The challenger supplies the signer's proof (the `from` account, or a deposit's recipient) against the pre-state's accounts root, and for a transfer or a guardian action, the other account's proof against the root after the first update. A deposit's transition hash says which way it went: a credited deposit's hash names the recipient and salt the sequencer used, so the challenger supplies them as they are, and a credit whose opening does not match the commitment is an invalid transaction. Without that, a sequencer could credit itself a deposit whose opening nobody knows, and nobody could prove otherwise.
+The challenger supplies two account proofs: the first against the pre-state's accounts root, the second against the root after the first account's update. For a transfer, they are `from` then `to`; for a guardian action, the guarded account then the guardian; otherwise there is one, the signer's or the deposit recipient's. In that order, a transition can create only its last-updated leaf, so no proof ever depends on a new leaf's blind. A deposit's transition hash says which way it went: a credited deposit's hash names the recipient and salt the sequencer used, so the challenger supplies them as they are, and a credit whose opening does not match the commitment is an invalid transaction. Without that, a sequencer could credit itself a deposit whose opening nobody knows, and nobody could prove otherwise.
 
 | Code | Reason |
 |---|---|

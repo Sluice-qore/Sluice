@@ -79,61 +79,67 @@ contract ExitGovernorTest is Harness {
 
     // The inbox
 
-    function test_deposit_queuesAnEntryAndCountsEscrow() public {
-        uint64 k = depositAs(alice, 2 ether);
-        (address account, uint8 kind, uint64 time, address to, uint64 nonce, uint256 amount) = gov.inbox(k);
+    function test_deposit_queuesOnlyACommitment() public {
+        uint64 k = depositFor(alice, bob, 2 ether);
+        (address account, uint8 kind, uint8 inner, uint64 time, address to, uint64 nonce, uint256 amount, bytes32 data) =
+            gov.inbox(k);
         assertEq(account, alice);
         assertEq(kind, Hashing.KIND_DEPOSIT);
+        assertEq(inner, 0);
         assertEq(time, block.timestamp);
         assertEq(to, address(0));
         assertEq(nonce, 0);
         assertEq(amount, 2 ether);
+        assertEq(data, Hashing.commitment(bob, openings[k].salt));
         assertEq(gov.escrow(), 2 ether);
+        // A deposit binds nobody: that would name its recipient.
+        assertEq(gov.keyHash(alice), bytes32(0));
+        assertEq(gov.keyHash(bob), bytes32(0));
+    }
+
+    function test_deposit_refusesSmallAmountsAndFractions() public {
+        vm.prank(alice);
+        vm.expectRevert(ExitGovernor.BadAmount.selector);
+        gov.deposit{value: 0.5 ether}(bytes32(uint256(1)), "");
+
+        vm.prank(alice);
+        vm.expectRevert(ExitGovernor.BadAmount.selector);
+        gov.deposit{value: 1 ether + 1}(bytes32(uint256(1)), "");
+    }
+
+    function test_forceTx_queuesTheSignedTransaction() public {
+        uint64 k = forceAs(Hashing.KIND_TRANSFER, alice, bob, 1 ether, 0, keccak256("invoice 7"));
+        (address account, uint8 kind, uint8 inner,, address to, uint64 nonce, uint256 amount, bytes32 data) = gov.inbox(k);
+        assertEq(account, alice);
+        assertEq(kind, Hashing.KIND_FORCED);
+        assertEq(inner, Hashing.KIND_TRANSFER);
+        assertEq(to, bob);
+        assertEq(nonce, 0);
+        assertEq(amount, 1 ether);
+        assertEq(data, keccak256("invoice 7"));
+        assertEq(gov.escrow(), 0);
         assertEq(gov.keyHash(alice), keccak256(pk(alice)));
     }
 
-    function test_deposit_refusesSmallAmountsFractionsAndUnkeyedAccounts() public {
-        vm.prank(alice);
-        vm.expectRevert(ExitGovernor.BadAmount.selector);
-        gov.deposit{value: 0.5 ether}();
-
-        vm.prank(alice);
-        vm.expectRevert(ExitGovernor.BadAmount.selector);
-        gov.deposit{value: 1 ether + 1}();
-
-        vm.deal(dave, 10 ether);
-        vm.prank(dave);
-        vm.expectRevert(abi.encodeWithSelector(PQC.KeyNotUsable.selector, dave));
-        gov.deposit{value: 1 ether}();
-    }
-
-    function test_forceExit_queuesTheAccountsSignedExit() public {
-        uint64 k = forceExitAs(alice, dave, 1 ether, 0);
-        (address account, uint8 kind,, address to, uint64 nonce, uint256 amount) = gov.inbox(k);
-        assertEq(account, alice);
-        assertEq(kind, Hashing.KIND_FORCED_EXIT);
-        assertEq(to, dave);
-        assertEq(nonce, 0);
-        assertEq(amount, 1 ether);
-        assertEq(gov.escrow(), 0);
-    }
-
-    function test_forceExit_refusesBadSignaturesKeysAndAmounts() public {
+    function test_forceTx_refusesBadSignaturesKeysAndKinds() public {
         bytes memory key = pk(alice);
         bytes memory bobKey = pk(bob);
         bytes memory sig = sign(alice, exitText(alice, dave, 1 ether, 0));
 
         vm.expectRevert(PQKeys.BadSignature.selector);
-        gov.forceExit(alice, dave, 2 ether, 0, key, sig);
+        gov.forceTx(Hashing.KIND_EXIT, alice, dave, 2 ether, 0, 0, key, sig);
+
+        vm.expectRevert(PQKeys.BadSignature.selector);
+        gov.forceTx(Hashing.KIND_TRANSFER, alice, dave, 1 ether, 0, 0, key, sig);
 
         vm.expectRevert(abi.encodeWithSelector(PQKeys.WrongKey.selector, alice));
-        gov.forceExit(alice, dave, 1 ether, 0, bobKey, sig);
+        gov.forceTx(Hashing.KIND_EXIT, alice, dave, 1 ether, 0, 0, bobKey, sig);
 
-        vm.expectRevert(ExitGovernor.BadAmount.selector);
-        gov.forceExit(alice, dave, 0.05 ether, 0, key, sig);
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.BadKind.selector, Hashing.KIND_DEPOSIT));
+        gov.forceTx(Hashing.KIND_DEPOSIT, alice, dave, 1 ether, 0, 0, key, sig);
 
-        vm.expectRevert(ExitGovernor.BadAmount.selector);
-        gov.forceExit(alice, address(0), 1 ether, 0, key, sig);
+        vm.expectRevert(abi.encodeWithSelector(PQC.KeyNotUsable.selector, dave));
+        gov.forceTx(Hashing.KIND_EXIT, dave, alice, 1 ether, 0, 0, key, sig);
     }
 
     // Batches
@@ -162,7 +168,7 @@ contract ExitGovernorTest is Harness {
         Built memory b = build(one(stepInbox(k)));
         BatchHeader memory good = b.header;
 
-        BatchHeader[] memory bad = new BatchHeader[](6);
+        BatchHeader[] memory bad = new BatchHeader[](7);
         for (uint256 i; i < bad.length; ++i) {
             bad[i] = BatchHeader(
                 good.index,
@@ -174,6 +180,7 @@ contract ExitGovernorTest is Harness {
                 good.txCount,
                 good.inboxStart,
                 good.inboxEnd,
+                good.time,
                 good.dataHash,
                 good.plaintextHash
             );
@@ -184,6 +191,7 @@ contract ExitGovernorTest is Harness {
         bad[3].txCount = MAX_TXS + 1;
         bad[4].inboxEnd = 2;
         bad[5].dataHash = keccak256("other bytes");
+        bad[6].time = uint64(block.timestamp) + 1;
         bytes memory key = pk(seq);
         for (uint256 i; i < bad.length; ++i) {
             vm.expectRevert(ExitGovernor.BadHeader.selector);
@@ -474,7 +482,7 @@ contract ExitGovernorTest is Harness {
         fundedAndFinal(5 ether, 1 ether);
         uint64 k = forceExitAs(alice, dave, 2 ether, 0);
         Step memory f;
-        f.body = TxBody(Hashing.KIND_FORCED_EXIT, alice, dave, 2 ether, 0, k, "");
+        f.body = TxBody(Hashing.KIND_FORCED, address(0), address(0), 0, 0, 0, k, "", 0);
         f.txHash = Hashing.inboxTxHash(k);
         f.pre = current();
         f.post = f.pre;
@@ -501,7 +509,7 @@ contract ExitGovernorTest is Harness {
     function test_fraud_aSignatureFromTheWrongKey() public {
         fundedAndFinal(2 ether, 1 ether);
         Step memory t = stepTransfer(alice, bob, 1 ether);
-        bytes memory text = Texts.transfer(address(gov), alice, bob, 1 ether, 0);
+        bytes memory text = txText(Hashing.KIND_TRANSFER, alice, bob, 1 ether, 0, 0);
         t.body.signature = sign(bob, text);
         t.txHash = Hashing.userTxHash(text, t.body.signature);
         Built memory b = build(one(t));
@@ -513,7 +521,7 @@ contract ExitGovernorTest is Harness {
 
     function test_fraud_anExitBelowTheMinimum() public {
         fundedAndFinal(2 ether, 1 ether);
-        Step memory e = stepExit(alice, dave, 0.05 ether);
+        Step memory e = stepExitAnyway(alice, dave, 0.05 ether);
         Built memory b = build(one(e));
         submit(b);
         vm.expectEmit(address(gov));
@@ -634,7 +642,7 @@ contract ExitGovernorTest is Harness {
         vm.expectRevert(ExitGovernor.NoFraud.selector);
         gov.challengeLink(1, Fraud.LINK_GAP, x, y);
 
-        Opening memory empty = Opening(2, 0, 0, 0, address(0), 0, leafProof(b.leaves, 2));
+        Opening memory empty = Opening(2, 0, 0, 0, address(0), 0, 0, leafProof(b.leaves, 2));
         vm.expectEmit(address(gov));
         emit ExitGovernor.BatchRejected(1, challenger, Fraud.EMPTY_LEAF, 10 ether);
         vm.prank(challenger);
@@ -645,7 +653,7 @@ contract ExitGovernorTest is Harness {
         fundedAndFinal(2 ether, 1 ether);
         Built memory b = build(one(stepTransfer(alice, bob, 1 ether)));
         b.plaintext = abi.encode(new PlainTransition[](0));
-        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v2", b.salt, b.plaintext));
+        b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v3", b.salt, b.plaintext));
         b.signature = signHeader(b.header);
         submit(b);
         vm.expectEmit(address(gov));
@@ -839,12 +847,14 @@ contract ExitGovernorTest is Harness {
         uint256 aliceBefore = alice.balance;
         uint256 bobBefore = bob.balance;
         uint256 carolBefore = carol.balance;
-        gov.hatchExit(alice, pa.balance, pa.nonce, pa.siblings);
+        gov.hatchExit(pa);
         vm.expectRevert(Governor.NothingToClaim.selector);
-        gov.hatchExit(alice, pa.balance, pa.nonce, pa.siblings);
+        gov.hatchExit(pa);
+        pb.balance += 1 ether;
         vm.expectRevert(ExitGovernor.ProofMismatch.selector);
-        gov.hatchExit(bob, pb.balance + 1 ether, pb.nonce, pb.siblings);
-        gov.hatchExit(bob, pb.balance, pb.nonce, pb.siblings);
+        gov.hatchExit(pb);
+        pb.balance -= 1 ether;
+        gov.hatchExit(pb);
 
         gov.refundDeposit(k);
         vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoSuchEntry.selector, 0));
@@ -866,12 +876,12 @@ contract ExitGovernorTest is Harness {
     function _refusedAfterTheHatch(Built memory b) internal {
         vm.prank(alice);
         vm.expectRevert(ExitGovernor.HatchIsOpen.selector);
-        gov.deposit{value: 1 ether}();
+        gov.deposit{value: 1 ether}(bytes32(uint256(1)), "");
 
         bytes memory key = pk(alice);
         bytes memory sig = sign(alice, exitText(alice, dave, 0.5 ether, 1));
         vm.expectRevert(ExitGovernor.HatchIsOpen.selector);
-        gov.forceExit(alice, dave, 0.5 ether, 1, key, sig);
+        gov.forceTx(Hashing.KIND_EXIT, alice, dave, 0.5 ether, 1, 0, key, sig);
 
         bytes memory seqKey = pk(seq);
         vm.expectRevert(ExitGovernor.HatchIsOpen.selector);

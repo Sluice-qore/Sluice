@@ -5,9 +5,10 @@ import {Test} from "forge-std/Test.sol";
 import {Adjudicator} from "../../src/Adjudicator.sol";
 import {ExitGovernor} from "../../src/ExitGovernor.sol";
 import {
-    AccountProof, BatchHeader, Opening, PlainTransition, StateOpening, TxBody
+    AccountProof, BatchHeader, Opening, PlainTransition, Policy, StateOpening, TxBody
 } from "../../src/Types.sol";
 import {Hashing} from "../../src/lib/Hashing.sol";
+import {Policies} from "../../src/lib/Policies.sol";
 import {Texts} from "../../src/lib/Texts.sol";
 import {FakeMLDSA, MockPqcKeyStatus, MockPqcVerify} from "../mocks/MockPQC.sol";
 
@@ -64,6 +65,8 @@ abstract contract Harness is Test {
     struct Acct {
         uint256 balance;
         uint64 nonce;
+        bytes32 blind;
+        Policy policy;
     }
 
     /// One transition with everything needed to submit or challenge it.
@@ -74,6 +77,7 @@ abstract contract Harness is Test {
         StateOpening post;
         address payTo;
         uint256 payAmount;
+        bytes32 blind;
         AccountProof first;
         AccountProof second;
     }
@@ -87,10 +91,17 @@ abstract contract Harness is Test {
         bytes signature;
     }
 
+    struct DepositOpening {
+        address recipient;
+        bytes32 salt;
+    }
+
     address constant VERIFY = 0x0000000000000000000000000000000000000a01;
     address constant KEY_STATUS = 0x0000000000000000000000000000000000000a02;
     string constant CHAIN_ID = "qorechain-diana";
     uint32 constant MAX_TXS = 4;
+    uint64 constant POLICY_DELAY = 86400;
+    uint64 constant ANSWER_WINDOW = 3600;
 
     ExitGovernor gov;
     Adjudicator adjudicator;
@@ -108,6 +119,7 @@ abstract contract Harness is Test {
     address[] keys;
     mapping(address => Acct) acct;
     mapping(address => bool) known;
+    mapping(uint64 => DepositOpening) openings;
     uint256 supply;
     uint256 exited;
 
@@ -137,6 +149,8 @@ abstract contract Harness is Test {
             freezeDuration: 21600,
             inclusionDelay: 600,
             hatchDelay: 7200,
+            policyDelay: POLICY_DELAY,
+            answerWindow: ANSWER_WINDOW,
             burstBps: 200,
             refillBpsPerHour: 2000,
             budgetFloor: 10 ether,
@@ -164,21 +178,51 @@ abstract contract Harness is Test {
         (ws[0], ws[1]) = w1 < w2 ? (w1, w2) : (w2, w1);
     }
 
+    function blindFor(address a) internal pure returns (bytes32) {
+        return keccak256(abi.encodePacked("blind", a));
+    }
+
+    function nowTime() internal view returns (uint64) {
+        return uint64(block.timestamp);
+    }
+
     // Inbox
 
-    function depositAs(address who, uint256 amount) internal returns (uint64 index) {
+    /// A deposit by `from` for `recipient`. The opening is kept for the model, as the sequencer would open it.
+    function depositFor(address from, address recipient, uint256 amount) internal returns (uint64 index) {
         index = uint64(gov.inboxLength());
-        vm.prank(who);
-        gov.deposit{value: amount}();
+        bytes32 salt = keccak256(abi.encodePacked("deposit salt", index));
+        openings[index] = DepositOpening(recipient, salt);
+        vm.prank(from);
+        gov.deposit{value: amount}(Hashing.commitment(recipient, salt), abi.encode(recipient, salt));
+    }
+
+    function depositAs(address who, uint256 amount) internal returns (uint64) {
+        return depositFor(who, who, amount);
+    }
+
+    function txText(uint8 kind, address from, address to, uint256 amount, uint64 nonce, bytes32 ref)
+        internal
+        view
+        returns (bytes memory)
+    {
+        return Texts.userTx(address(gov), kind, from, to, amount, nonce, ref);
     }
 
     function exitText(address from, address to, uint256 amount, uint64 nonce) internal view returns (bytes memory) {
-        return Texts.exit(address(gov), from, to, amount, nonce);
+        return txText(Hashing.KIND_EXIT, from, to, amount, nonce, 0);
     }
 
-    function forceExitAs(address from, address to, uint256 amount, uint64 nonce) internal returns (uint64 index) {
+    function forceAs(uint8 kind, address from, address to, uint256 amount, uint64 nonce, bytes32 ref)
+        internal
+        returns (uint64 index)
+    {
         index = uint64(gov.inboxLength());
-        gov.forceExit(from, to, amount, nonce, pk(from), sign(from, exitText(from, to, amount, nonce)));
+        gov.forceTx(kind, from, to, amount, nonce, ref, pk(from), sign(from, txText(kind, from, to, amount, nonce, ref)));
+    }
+
+    function forceExitAs(address from, address to, uint256 amount, uint64 nonce) internal returns (uint64) {
+        return forceAs(Hashing.KIND_EXIT, from, to, amount, nonce, 0);
     }
 
     // Model state
@@ -190,11 +234,15 @@ abstract contract Harness is Test {
         }
     }
 
+    function leafOfAccount(address a) internal view returns (bytes32) {
+        Acct storage s = acct[a];
+        return Hashing.accountLeaf(a, s.balance, s.nonce, s.blind, Hashing.policyHash(s.policy));
+    }
+
     function _leaves() internal view returns (bytes32[] memory out) {
         out = new bytes32[](keys.length);
         for (uint256 i; i < keys.length; ++i) {
-            Acct storage s = acct[keys[i]];
-            out[i] = Hashing.accountLeaf(keys[i], s.balance, s.nonce);
+            out[i] = leafOfAccount(keys[i]);
         }
     }
 
@@ -213,54 +261,161 @@ abstract contract Harness is Test {
     function proofOf(address a) internal view returns (AccountProof memory p) {
         (, bytes32[] memory sib) = SMT.compute(keys, _leaves(), a);
         Acct storage s = acct[a];
-        p = AccountProof(a, s.balance, s.nonce, sib);
+        p = AccountProof(a, s.balance, s.nonce, s.blind, s.policy, sib);
+    }
+
+    function isEmpty(address a) internal view returns (bool) {
+        Acct storage s = acct[a];
+        return s.balance == 0 && s.nonce == 0 && Hashing.policyHash(s.policy) == 0;
+    }
+
+    /// Gives a leaf being created its blind, and records it on the step.
+    function _create(Step memory st, address a) internal {
+        if (!isEmpty(a)) return;
+        acct[a].blind = blindFor(a);
+        st.blind = acct[a].blind;
     }
 
     // Steps applied to the model
 
-    function stepInbox(uint64 k) internal returns (Step memory st) {
-        (address account, uint8 kind,, address to, uint64 nonce, uint256 amount) = gov.inbox(k);
-        _touch(account);
-        st.txHash = Hashing.inboxTxHash(k);
-        st.pre = current();
+    /// Applies a signed transaction by the rules of SPEC.md section 8, at the current time.
+    /// Returns false, changing nothing, when a rule fails.
+    function _run(Step memory st, uint8 kind, address from, address to, uint256 amount, uint64 nonce, bytes32 ref)
+        internal
+        returns (bool)
+    {
+        _touch(from);
+        _touch(to);
+        st.first = proofOf(from);
+        if (!_staticOk(kind, from, to, amount, ref)) return false;
+        if (kind >= Hashing.KIND_FREEZE) return _runGuard(st, kind, from, to, nonce);
+        Acct storage f = acct[from];
+        if (nonce != f.nonce) return false;
+        Policy memory p = f.policy;
+        uint256 balance = f.balance;
+        if (kind == Hashing.KIND_TRANSFER || kind == Hashing.KIND_EXIT) {
+            if (amount > balance || !Policies.spend(p, amount, nowTime())) return false;
+            balance -= amount;
+        } else if (kind == Hashing.KIND_POLICY) {
+            Policies.change(p, amount, to, nowTime(), POLICY_DELAY);
+        }
+
+        _create(st, from);
+        f.balance = balance;
+        f.nonce += 1;
+        f.policy = p;
+        if (kind == Hashing.KIND_TRANSFER) {
+            st.second = proofOf(to);
+            _create(st, to);
+            acct[to].balance += amount;
+        } else if (kind == Hashing.KIND_EXIT) {
+            supply -= amount;
+            exited += amount;
+            (st.payTo, st.payAmount) = (to, amount);
+        }
+        return true;
+    }
+
+    /// A guardian action: the guarded account is updated first, then the guardian.
+    function _runGuard(Step memory st, uint8 kind, address guardian, address account, uint64 nonce)
+        internal
+        returns (bool)
+    {
+        Policy memory q = acct[account].policy;
+        Policies.settle(q, nowTime());
+        if (q.guardian != guardian || nonce != acct[guardian].nonce) return false;
+        if (kind == Hashing.KIND_FREEZE) q.frozen = true;
+        else if (kind == Hashing.KIND_UNFREEZE) q.frozen = false;
+        else Policies.clearPending(q);
         st.first = proofOf(account);
+        acct[account].policy = q;
+        st.second = proofOf(guardian);
+        _create(st, guardian);
+        acct[guardian].nonce += 1;
+        return true;
+    }
+
+    function _staticOk(uint8 kind, address from, address to, uint256 amount, bytes32 ref) internal pure returns (bool) {
+        if (kind == Hashing.KIND_TRANSFER) return from != to && to != address(0) && amount != 0 && amount % 1e12 == 0;
+        if (kind == Hashing.KIND_EXIT) return to != address(0) && amount >= 0.1 ether && amount % 1e12 == 0 && ref == 0;
+        if (kind == Hashing.KIND_POLICY) return to != from && amount % 1e12 == 0 && ref == 0;
+        return to != from && amount == 0 && ref == 0;
+    }
+
+    /// The inbox entry k: a deposit credited to the recipient its opening names, or a forced
+    /// transaction, which takes effect if it is valid.
+    function stepInbox(uint64 k) internal returns (Step memory st) {
+        (address account, uint8 kind, uint8 inner,, address to, uint64 nonce, uint256 amount, bytes32 data) = gov.inbox(k);
+        st.pre = current();
         if (kind == Hashing.KIND_DEPOSIT) {
-            st.body = TxBody(kind, address(0), account, amount, 0, k, "");
-            acct[account].balance += amount;
+            DepositOpening memory o = openings[k];
+            _touch(o.recipient);
+            st.body = TxBody(kind, address(0), o.recipient, amount, 0, 0, k, "", o.salt);
+            st.txHash = Hashing.depositTxHash(k, o.recipient, o.salt);
+            st.first = proofOf(o.recipient);
+            _create(st, o.recipient);
+            acct[o.recipient].balance += amount;
             supply += amount;
         } else {
-            st.body = TxBody(kind, account, to, amount, nonce, k, "");
-            Acct storage s = acct[account];
-            if (s.nonce == nonce && amount <= s.balance) {
-                s.balance -= amount;
-                s.nonce += 1;
-                supply -= amount;
-                exited += amount;
-                (st.payTo, st.payAmount) = (to, amount);
-            }
+            st.body = TxBody(kind, address(0), address(0), 0, 0, 0, k, "", 0);
+            st.txHash = Hashing.inboxTxHash(k);
+            _run(st, inner, account, to, amount, nonce, data);
         }
         st.post = current();
     }
 
-    function stepTransfer(address from, address to, uint256 amount) internal returns (Step memory st) {
-        _touch(to);
+    /// A deposit the sequencer voids: refunded to its depositor.
+    function stepVoid(uint64 k) internal returns (Step memory st) {
+        (address account,,,,,, uint256 amount,) = gov.inbox(k);
+        st.pre = current();
+        st.body = TxBody(Hashing.KIND_DEPOSIT, address(0), address(0), 0, 0, 0, k, "", 0);
+        st.txHash = Hashing.inboxTxHash(k);
+        exited += amount;
+        (st.payTo, st.payAmount) = (account, amount);
+        st.post = current();
+    }
+
+    /// A signed user transaction, which must be valid.
+    function stepUser(uint8 kind, address from, address to, uint256 amount, bytes32 ref) internal returns (Step memory st) {
         uint64 nonce = acct[from].nonce;
-        bytes memory text = Texts.transfer(address(gov), from, to, amount, nonce);
-        st.body = TxBody(Hashing.KIND_TRANSFER, from, to, amount, nonce, 0, sign(from, text));
+        bytes memory text = txText(kind, from, to, amount, nonce, ref);
+        st.body = TxBody(kind, from, to, amount, nonce, ref, 0, sign(from, text), 0);
         st.txHash = Hashing.userTxHash(text, st.body.signature);
         st.pre = current();
+        require(_run(st, kind, from, to, amount, nonce, ref), "invalid transaction");
+        st.post = current();
+    }
+
+    function stepTransfer(address from, address to, uint256 amount) internal returns (Step memory) {
+        return stepUser(Hashing.KIND_TRANSFER, from, to, amount, 0);
+    }
+
+    function stepExit(address from, address to, uint256 amount) internal returns (Step memory) {
+        return stepUser(Hashing.KIND_EXIT, from, to, amount, 0);
+    }
+
+    /// A transfer the sequencer applies whatever the rules say, as a dishonest one would.
+    function stepTransferAnyway(address from, address to, uint256 amount) internal returns (Step memory st) {
+        uint64 nonce = acct[from].nonce;
+        bytes memory text = txText(Hashing.KIND_TRANSFER, from, to, amount, nonce, 0);
+        st.body = TxBody(Hashing.KIND_TRANSFER, from, to, amount, nonce, 0, 0, sign(from, text), 0);
+        st.txHash = Hashing.userTxHash(text, st.body.signature);
+        st.pre = current();
+        _touch(to);
         st.first = proofOf(from);
         acct[from].balance -= amount;
         acct[from].nonce += 1;
         st.second = proofOf(to);
+        _create(st, to);
         acct[to].balance += amount;
         st.post = current();
     }
 
-    function stepExit(address from, address to, uint256 amount) internal returns (Step memory st) {
+    /// An exit the sequencer applies whatever the rules say.
+    function stepExitAnyway(address from, address to, uint256 amount) internal returns (Step memory st) {
         uint64 nonce = acct[from].nonce;
         bytes memory text = exitText(from, to, amount, nonce);
-        st.body = TxBody(Hashing.KIND_EXIT, from, to, amount, nonce, 0, sign(from, text));
+        st.body = TxBody(Hashing.KIND_EXIT, from, to, amount, nonce, 0, 0, sign(from, text), 0);
         st.txHash = Hashing.userTxHash(text, st.body.signature);
         st.pre = current();
         st.first = proofOf(from);
@@ -289,15 +444,18 @@ abstract contract Harness is Test {
                 b.to,
                 b.amount,
                 b.nonce,
+                b.ref,
                 b.inboxIndex,
                 b.signature,
+                b.salt,
+                s.blind,
                 s.post.accountsRoot,
                 s.post.supply,
                 s.post.exited,
                 s.payTo,
                 s.payAmount
             );
-            if (b.kind == Hashing.KIND_DEPOSIT || b.kind == Hashing.KIND_FORCED_EXIT) inboxEnd = b.inboxIndex + 1;
+            if (b.kind == Hashing.KIND_DEPOSIT || b.kind == Hashing.KIND_FORCED) inboxEnd = b.inboxIndex + 1;
         }
         StateOpening memory last = steps[n - 1].post;
         uint64 index = gov.batchCount();
@@ -315,15 +473,18 @@ abstract contract Harness is Test {
             txCount: uint32(n),
             inboxStart: gov.headInboxEnd(),
             inboxEnd: inboxEnd,
+            time: nowTime(),
             dataHash: keccak256(out.sealedPayload),
-            plaintextHash: keccak256(abi.encodePacked("EG.plain.v2", out.salt, out.plaintext))
+            plaintextHash: keccak256(abi.encodePacked("EG.plain.v3", out.salt, out.plaintext))
         });
         out.signature = signHeader(out.header);
     }
 
     function leafOf(Step memory s, uint256 i) internal pure returns (bytes32) {
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return Hashing.transitionLeaf(uint32(i), s.txHash, digest(s.pre), digest(s.post), s.payTo, s.payAmount);
+        return Hashing.transitionLeaf(
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint32(i), s.txHash, digest(s.pre), digest(s.post), s.payTo, s.payAmount, s.blind
+        );
     }
 
     /// Rebuild the leaves, header and signature after a test edits the steps.
@@ -348,8 +509,10 @@ abstract contract Harness is Test {
     }
 
     function opening(Built memory b, Step memory s, uint256 i) internal pure returns (Opening memory) {
-        // forge-lint: disable-next-line(unsafe-typecast)
-        return Opening(uint32(i), s.txHash, digest(s.pre), digest(s.post), s.payTo, s.payAmount, leafProof(b.leaves, i));
+        return Opening(
+            // forge-lint: disable-next-line(unsafe-typecast)
+            uint32(i), s.txHash, digest(s.pre), digest(s.post), s.payTo, s.payAmount, s.blind, leafProof(b.leaves, i)
+        );
     }
 
     function leafProof(bytes32[] memory leaves, uint256 index) internal pure returns (bytes32[] memory proof) {
@@ -370,7 +533,7 @@ abstract contract Harness is Test {
         }
     }
 
-    /// Challenge transition i. The public key matters only for transfers and exits.
+    /// Challenge transition i. The public key matters only for user transactions.
     function challenge(uint64 b, Built memory built, Step memory s, uint256 i) internal {
         Opening memory o = opening(built, s, i);
         bytes memory key = pk(s.body.from);
@@ -428,8 +591,11 @@ abstract contract Harness is Test {
         gov.veto(claimId, ws, pks, sigs);
     }
 
-    /// Deposit for alice and bob, batch both, attest the batch and wait for it to be final.
+    /// Bind alice's and bob's keys, deposit for both, batch the deposits, attest the batch and wait
+    /// for it to be final.
     function fundedAndFinal(uint256 forAlice, uint256 forBob) internal returns (Built memory b) {
+        gov.bindKey(alice);
+        gov.bindKey(bob);
         uint64 a = depositAs(alice, forAlice);
         uint64 k = depositAs(bob, forBob);
         b = build(two(stepInbox(a), stepInbox(k)));
