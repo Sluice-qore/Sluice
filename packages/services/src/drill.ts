@@ -28,7 +28,7 @@ import { BoundKeys, Ledger, sealBatch } from "./rollup.js";
 const MINT = 3n * 10n ** 18n;
 const blind = () => bytesToHex(randomBytes(32));
 
-export type DrillKind = "mint" | "redirect" | "books" | "cap";
+export type DrillKind = "mint" | "redirect" | "books" | "cap" | "end" | "data" | "unrevealed";
 
 /**
  * A staged attack with the active sequencer's real key; `name` is that operator's key name. "mint": a genuine transfer from `from`, in a batch
@@ -38,7 +38,10 @@ export type DrillKind = "mint" | "redirect" | "books" | "cap";
  * passed and its allowance had refilled, in a batch stamped with the real time. Each batch is
  * self-consistent, so only re-executing it exposes it. "books": the mint again, with the supply
  * raised to match, so the totals no longer equal what was deposited; the contract refuses it on
- * submission, and nothing is sent.
+ * submission, and nothing is sent. "end": an honest transfer under a header whose accounts root the
+ * transfer does not reach. "data": an honest transfer whose sealed plaintext does not rebuild the
+ * header's transitions root. "unrevealed": an honest transfer sealed as bytes nobody can open, and
+ * never revealed when a watcher demands it.
  * Stop the sequencer service first: both would submit the next batch.
  */
 export async function lyingBatch(d: Deployment, name: string, seq: Actor, from: Actor, kind: DrillKind, to: Address, amount: bigint) {
@@ -81,15 +84,17 @@ export async function lyingBatch(d: Deployment, name: string, seq: Actor, from: 
     step = { ...honest, post: { ...honest.post, accountsRoot: minted.opening().accountsRoot, supply } };
   }
   const plaintext = encodePlaintext([step]);
-  const sealed = sealBatch(d.rollup, index, d.kemKeys!.map((k) => hexToBytes(k)), salt, plaintext);
+  const sealed = kind === "unrevealed" ? bytesToHex(randomBytes(4096)) : sealBatch(d.rollup, index, d.kemKeys!.map((k) => hexToBytes(k)), salt, plaintext);
+  const leaf = kind === "data" ? stepLeaf({ ...step, payAmount: step.payAmount + 10n ** 12n }, 0) : stepLeaf(step, 0);
   const header = finishHeader(
     {
       ...draft,
       header: {
         ...draft.header,
         ...step.post,
+        accountsRoot: kind === "end" ? bytesToHex(randomBytes(32)) : step.post.accountsRoot,
         time,
-        transitionsRoot: transitionsRoot([stepLeaf(step, 0)]),
+        transitionsRoot: transitionsRoot([leaf]),
         plaintextHash: plaintextHash(salt, plaintext),
       },
     },

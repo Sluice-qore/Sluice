@@ -117,6 +117,8 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   drill redirect <from> <to> <QOR>  the active sequencer's real key signs an exit whose payout goes to itself
   drill books <from> <to> <QOR>   the mint, with totals that do not balance: the contract refuses it unsent
   drill cap <from> <to> <QOR>     the active sequencer's real key signs a transfer past the sender's spending cap
+  drill end|data|unrevealed <from> <to> <QOR>  a header that ends elsewhere, data that does not match, data nobody can open
+                                  (any drill: --vouch <watcher|auditor> vouches for the lie as soon as it lands)
   receipt <name> <batch> <file>   write an account receipt (balance and rules in a batch)
   payout-receipt <batch> <index> <file>  write a payout receipt
   payment-receipt <tx hash> <reference> <file>  write a proof of payment (payer or payee)
@@ -456,14 +458,25 @@ async function main(argv: string[]) {
     }
     case "drill": {
       const d = loadDeployment();
-      const kind = need(args[0], "mint|redirect|books|cap") as DrillKind;
-      if (!["mint", "redirect", "books", "cap"].includes(kind)) throw new Error(`no drill named ${kind}\n\n${usage}`);
+      const kind = need(args[0], "mint|redirect|books|cap|end|data|unrevealed") as DrillKind;
+      if (!["mint", "redirect", "books", "cap", "end", "data", "unrevealed"].includes(kind)) throw new Error(`no drill named ${kind}\n\n${usage}`);
       const [seq, from] = await Promise.all([activeActor(d), loadActor(need(args[1], "from"))]);
       const res = await lyingBatch(d, seq.name, seq, from, kind, await address(need(args[2], "to")), toWei(need(args[3], "QOR")));
       console.log(`lying batch ${res.index} submitted in block ${res.receipt.blockNumber}: ${res.receipt.transactionHash}`);
+      const voucher = flag("--vouch");
+      if (voucher) {
+        const signer = await loadActor(voucher);
+        const bt = (await read(d.rollup, "getBatch", [res.index])) as { postState: Hex; dataHash: Hex };
+        const sig = signText(signer.pq, diana.chainId, attestText(d.rollup, signer.evm, res.index, bt.postState, bt.dataHash));
+        const r = await write(signer, d.rollup, "attest", [res.index, signer.evm, bytesToHex(signer.pq.publicKey), sig]);
+        console.log(`${signer.name} vouched for it in block ${r.blockNumber}: ${r.transactionHash}`);
+      }
       if (kind === "mint") console.log(`honest state ${stateDigest(res.honest.post)}\nclaimed state ${stateDigest(res.lie.post)} (credits the sequencer 3 QOR; the totals still balance)`);
       else if (kind === "redirect") console.log(`the exit names ${res.honest.payTo}; the batch pays ${res.lie.payTo}`);
-      else console.log(`the transfer fits ${from.name}'s cap only an hour from now; the batch is stamped with the time now`);
+      else if (kind === "cap") console.log(`the transfer fits ${from.name}'s cap only an hour from now; the batch is stamped with the time now`);
+      else if (kind === "end") console.log("the header names an accounts root the transfer does not reach");
+      else if (kind === "data") console.log("the sealed plaintext does not rebuild the header's transitions root");
+      else console.log("the data is sealed as bytes nobody can open, and this sequencer will not reveal it");
       return;
     }
     case "receipt": {

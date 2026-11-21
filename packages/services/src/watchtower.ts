@@ -75,6 +75,8 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   let next = 0n; // the next batch index to verify
   const unreadable = new Map<bigint, { header: BatchHeader; signer: Address; block: bigint }>();
   const alarmed = new Set<string>();
+  /** Batches whose data a watcher demanded, by their reveal deadline. */
+  const demanded = new Map<bigint, bigint>();
   const payouts = new Map<string, Payout>();
   const claimedPayouts = new Map<string, Payout>();
   /** The batches this watchtower verified, to answer claims on promises they kept. */
@@ -235,7 +237,12 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       for (const k of [...unreadable.keys()]) if (k >= b) unreadable.delete(k);
       for (const k of [...verified.keys()]) if (k >= b) verified.delete(k);
       for (const [k, p] of payouts) if (p.batch >= b) payouts.delete(k);
+      for (const k of [...demanded.keys()]) if (k >= b) demanded.delete(k);
       next = b;
+      return;
+    }
+    if (ev.eventName === "RevealDemanded") {
+      demanded.set(a.index as bigint, a.deadline as bigint);
       return;
     }
     if (ev.eventName === "BatchSubmitted") {
@@ -256,6 +263,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     }
     if (ev.eventName === "PlaintextRevealed") {
       const b = a.index as bigint;
+      demanded.delete(b);
       const pending = unreadable.get(b);
       if (!pending) return;
       const tx = await publicClient.getTransaction({ hash: ev.transactionHash! });
@@ -286,8 +294,20 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       claimedPayouts.set(key, p);
       payouts.delete(key);
     }
+    await rejectUnrevealed();
     await hatch();
     await payQueue();
+  };
+
+  /** A batch whose demanded data was not revealed in time is rejected, and its signer's bond slashed. Anyone may do it. */
+  const rejectUnrevealed = async () => {
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    for (const [b, deadline] of demanded) {
+      if (now <= deadline) continue;
+      demanded.delete(b);
+      const r = await send(() => write(me, d.rollup, "rejectUnrevealed", [b])).catch((e: unknown) => log(`batch ${b} was not rejected: ${errorText(e)}`));
+      if (r) log(`rejected batch ${b}: its data was demanded and not revealed by ${deadline}. tx ${r.transactionHash}`);
+    }
   };
 
   const hatch = async () => {
