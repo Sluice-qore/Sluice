@@ -1,4 +1,6 @@
 import { randomBytes } from "node:crypto";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { bytesToHex, hexToBytes } from "viem";
 import {
   batchText,
@@ -20,15 +22,18 @@ import {
 } from "@exitgov/core";
 import type { Address, Step, UserTx } from "@exitgov/core";
 import { publicClient, read, write } from "./chain.js";
-import { diana } from "./config.js";
+import { diana, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
 import type { Actor } from "./keys.js";
-import { BoundKeys, Ledger, sealBatch } from "./rollup.js";
+import { BoundKeys, Ledger, sealBatch, stringify } from "./rollup.js";
 
 const MINT = 3n * 10n ** 18n;
 const blind = () => bytesToHex(randomBytes(32));
 
-export type DrillKind = "mint" | "redirect" | "books" | "cap" | "end" | "data" | "unrevealed";
+export type DrillKind = "mint" | "redirect" | "books" | "cap" | "end" | "data" | "unrevealed" | "readers";
+
+/** Where a drill keeps the batch it submitted, so its lying payout can be claimed later as a thief would. */
+export const drillFile = (index: bigint) => resolve(STATE_DIR, "drills", `batch-${index}.json`);
 
 /**
  * A staged attack with the active sequencer's real key; `name` is that operator's key name. "mint": a genuine transfer from `from`, in a batch
@@ -84,7 +89,9 @@ export async function lyingBatch(d: Deployment, name: string, seq: Actor, from: 
     step = { ...honest, post: { ...honest.post, accountsRoot: minted.opening().accountsRoot, supply } };
   }
   const plaintext = encodePlaintext([step]);
-  const sealed = kind === "unrevealed" ? bytesToHex(randomBytes(4096)) : sealBatch(d.rollup, index, d.kemKeys!.map((k) => hexToBytes(k)), salt, plaintext);
+  // "readers" seals to the operators only, whose keys come first in kemKeys, leaving the readers out.
+  const recipients = d.kemKeys!.map((k) => hexToBytes(k)).slice(0, kind === "readers" ? 1 + d.watchers.length : undefined);
+  const sealed = kind === "unrevealed" ? bytesToHex(randomBytes(4096)) : sealBatch(d.rollup, index, recipients, salt, plaintext);
   const leaf = kind === "data" ? stepLeaf({ ...step, payAmount: step.payAmount + 10n ** 12n }, 0) : stepLeaf(step, 0);
   const header = finishHeader(
     {
@@ -102,5 +109,7 @@ export async function lyingBatch(d: Deployment, name: string, seq: Actor, from: 
   );
   const signature = signText(seq.pq, diana.chainId, batchText(d.rollup, header));
   const receipt = await write(seq, d.rollup, "submitBatch", [header, bytesToHex(seq.pq.publicKey), signature, sealed]);
+  mkdirSync(dirname(drillFile(index)), { recursive: true });
+  writeFileSync(drillFile(index), stringify({ header, salt, plaintext }));
   return { index, receipt, honest, lie: step };
 }

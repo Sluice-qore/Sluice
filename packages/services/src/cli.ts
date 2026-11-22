@@ -20,20 +20,21 @@ import {
   vetoText,
   signinText,
   signText,
+  openingsOf,
   stateDigest,
   takeoverText,
   transferText,
   verifyReceipt,
   ZERO_ADDRESS,
 } from "@exitgov/core";
-import type { AccountProof, Address, Hex, Opening, Payment } from "@exitgov/core";
+import type { AccountProof, Address, BatchHeader, Hex, Opening, Payment } from "@exitgov/core";
 import { deployAdjudicator, deployGovernor, publicClient, read, readOps, write, writeCourt, writeOps } from "./chain.js";
 import type { GovernorConfig } from "./chain.js";
 import { basePort, DEPLOYMENT, deploymentFile, diana, loadDeployment, operatorApis, operators, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
-import { lyingBatch } from "./drill.js";
+import { drillFile, lyingBatch } from "./drill.js";
 import type { DrillKind } from "./drill.js";
-import { registryKemKey, sealDeposit } from "./rollup.js";
+import { parse, registryKemKey, sealDeposit } from "./rollup.js";
 import { createKey, keyNames, loadActor } from "./keys.js";
 import type { Actor } from "./keys.js";
 import { balanceUqor, bankSend, kemRegistered, openWindow, pqcStatus, registerKemKey, registerPqcKey, windowLive } from "./native.js";
@@ -106,7 +107,8 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   claim-promise <claimant> <file> claim a promise the sequencer broke (the file transfer saved)
   settle-promise <claimant> <id>  pay a claimed promise nobody answered, from its signer's bond
   attest <signer> <batch>         vouch for a batch (a watcher or the auditor)
-  claim <batch> <index>           queue a final payout (the watchtowers do this themselves)
+  claim <batch> <index> [--drill] queue a final payout (the watchtowers do this themselves); --drill takes
+                                  the opening from a drill's record, as the cheating operator would
   process [steps]                 pay queued claims from the budget
   bond <payer> <operator> <QOR>   add to an operator's bond
   takeover <operator>             take over as sequencer, once the active one is silent or unbonded
@@ -121,7 +123,8 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   drill redirect <from> <to> <QOR>  the active sequencer's real key signs an exit whose payout goes to itself
   drill books <from> <to> <QOR>   the mint, with totals that do not balance: the contract refuses it unsent
   drill cap <from> <to> <QOR>     the active sequencer's real key signs a transfer past the sender's spending cap
-  drill end|data|unrevealed <from> <to> <QOR>  a header that ends elsewhere, data that does not match, data nobody can open
+  drill end|data|unrevealed|readers <from> <to> <QOR>  a header that ends elsewhere, data that does not match,
+                                  data nobody can open, data sealed to the operators but not the readers
                                   (any drill: --vouch <watcher|auditor> vouches for the lie as soon as it lands)
   receipt <name> <batch> <file>   write an account receipt (balance and rules in a batch)
   payout-receipt <batch> <index> <file>  write a payout receipt
@@ -394,9 +397,14 @@ async function main(argv: string[]) {
     }
     case "claim": {
       const d = loadDeployment();
-      const res = (await api(WATCHTOWER, `/payout?batch=${need(args[0], "batch")}&index=${need(args[1], "index")}`)) as { batch: string; opening: Opening };
-      const r = await write(await loadActor("sequencer"), d.rollup, "claimPayout", [BigInt(res.batch), revive(res.opening)]);
-      console.log(`claimed: ${r.transactionHash}`);
+      const b = BigInt(need(args[0], "batch"));
+      const i = Number(need(args[1], "index"));
+      // --drill: the opening from a drill's own record, as the operator that told the lie would claim it.
+      const opening = args.includes("--drill")
+        ? openingsOf(d.rollup, ...((s: { header: BatchHeader; plaintext: Hex }) => [s.header, s.plaintext] as const)(parse(readFileSync(drillFile(b), "utf8"))))![i]!
+        : revive(((await api(WATCHTOWER, `/payout?batch=${b}&index=${i}`)) as { opening: Opening }).opening);
+      const r = await write(await loadActor("sequencer"), d.rollup, "claimPayout", [b, opening]);
+      console.log(`claimed ${formatEther(opening.payAmount)} QOR to ${opening.payTo} from batch ${b}: ${r.transactionHash}`);
       return;
     }
     case "process": {
@@ -481,8 +489,8 @@ async function main(argv: string[]) {
     }
     case "drill": {
       const d = loadDeployment();
-      const kind = need(args[0], "mint|redirect|books|cap|end|data|unrevealed") as DrillKind;
-      if (!["mint", "redirect", "books", "cap", "end", "data", "unrevealed"].includes(kind)) throw new Error(`no drill named ${kind}\n\n${usage}`);
+      const kind = need(args[0], "mint|redirect|books|cap|end|data|unrevealed|readers") as DrillKind;
+      if (!["mint", "redirect", "books", "cap", "end", "data", "unrevealed", "readers"].includes(kind)) throw new Error(`no drill named ${kind}\n\n${usage}`);
       const [seq, from] = await Promise.all([activeActor(d), loadActor(need(args[1], "from"))]);
       const res = await lyingBatch(d, seq.name, seq, from, kind, await address(need(args[2], "to")), toWei(need(args[3], "QOR")));
       console.log(`lying batch ${res.index} submitted in block ${res.receipt.blockNumber}: ${res.receipt.transactionHash}`);
@@ -499,7 +507,8 @@ async function main(argv: string[]) {
       else if (kind === "cap") console.log(`the transfer fits ${from.name}'s cap only an hour from now; the batch is stamped with the time now`);
       else if (kind === "end") console.log("the header names an accounts root the transfer does not reach");
       else if (kind === "data") console.log("the sealed plaintext does not rebuild the header's transitions root");
-      else console.log("the data is sealed as bytes nobody can open, and this sequencer will not reveal it");
+      else if (kind === "unrevealed") console.log("the data is sealed as bytes nobody can open, and this sequencer will not reveal it");
+      else console.log("an honest transfer, sealed to the operators but not to the readers");
       return;
     }
     case "receipt": {

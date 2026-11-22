@@ -115,7 +115,9 @@ export async function deployGovernor(actor: Actor, config: GovernorConfig, bond:
       bytecode: exitGovernorBytecode,
       args: [config],
       value: bond,
-      gas: 7_500_000n,
+      // About 10.0M gas: the governor creates its Operators and PromiseCourt contracts (forge
+      // --gas-report). The RPC estimates no more than 5M, so the limit is set by hand.
+      gas: 11_500_000n,
       gasPrice,
     }),
   );
