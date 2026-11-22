@@ -333,6 +333,11 @@ An upheld challenge against a batch that **is final** convicts it instead:
 - payouts freeze for `freezeDuration`, as if a watcher had raised an alarm, so the watchers can veto any claim the lie queued (section 16);
 - a batch is convicted at most once, and the contract emits `BatchConvicted(index, challenger, reason, slashed)`.
 
+What happens next depends on what the batch lied about:
+
+- **A payout** (reason 9). Its state is honest, so the operators accept the batch and carry on, leaving out the payout that lied. The watchers veto its claim while payouts are frozen. The exit's amount stays in the escrow; the account it came from was debited honestly, but the transition records the wrong destination, so nothing on chain can pay the right one.
+- **Anything else.** Nobody honest knows the accounts behind the claimed state, so no operator can follow the batches after it. The watchers keep payouts frozen, renewing the freeze before it runs out. The bridge ends frozen, not drained, and no protocol rule recovers it.
+
 | Function | Proves |
 |---|---|
 | `challengeTransition` | The challenger opens transition `i` against `transitionsRoot`, opens its pre- and post-state digests into their roots and totals, and supplies the transaction and the account proofs, each with its balance, nonce, blind and policy. The contract re-executes it at the batch's `time`. For an inbox transition, the contract supplies the inbox entry itself. The batch is fraudulent if the transaction breaks a rule in section 8, or if the computed accounts root, totals or payout differ from the claimed ones. If the challenger's own openings, proofs or public key do not check out, the call reverts. An inactive precompile also reverts the call; it never counts as fraud |

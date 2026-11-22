@@ -23,7 +23,7 @@ import {
   ZERO32,
 } from "@exitgov/core";
 import type { Address, InboxEntry, UserKind, UserTx } from "@exitgov/core";
-import { errorText, getLogs, publicClient, read, write, writeCourt } from "./chain.js";
+import { errorText, getLogs, publicClient, read, readOps, write, writeCourt, writeOps } from "./chain.js";
 import { diana, loadDeployment, operatorApis, operators, windowTargets } from "./config.js";
 import type { Deployment } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
@@ -75,12 +75,14 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
   const keys = await BoundKeys.for(d.rollup);
   const sessions = new Sessions(d.rollup);
   const send = sharedSend ?? txQueue(me, WINDOW_UQOR, windowTargets(), log);
-  const [maxTxs, minBond, takeoverDelay, courtAddress] = (await Promise.all([
+  const ops = d.operators!;
+  const [maxTxs, takeoverDelay, courtAddress] = (await Promise.all([
     read(d.rollup, "maxTxsPerBatch"),
-    read(d.rollup, "minBond"),
-    read(d.rollup, "takeoverDelay"),
+    readOps(ops, "takeoverDelay"),
     read(d.rollup, "promiseCourt"),
-  ])) as [number, bigint, bigint, Address];
+  ])) as [number, bigint, Address];
+  /** The minimum bond grows with the escrow (SPEC section 17), so it is read each time. */
+  const minBond = () => readOps(ops, "minBond") as Promise<bigint>;
   const court = courtAddress.toLowerCase() as Address;
   const kemKeys = d.kemKeys!.map((k) => hexToBytes(k));
   const order = operators(d);
@@ -91,7 +93,7 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
   const promised = new Map<Hex, Promised>();
   const openings = new Map<bigint, Hex>();
   let openingsScanned = BigInt(d.deployBlock) - 1n;
-  let active: Address = ((await read(d.rollup, "sequencer")) as Address).toLowerCase() as Address;
+  let active: Address = ((await readOps(ops, "sequencer")) as Address).toLowerCase() as Address;
   let wasActive = same(active, me.evm);
   /** Since when the active operator's API has not answered, while we stand by. */
   let unreachableSince: number | null = null;
@@ -156,7 +158,7 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
    * this operator's bond still covers everything it promised (SPEC section 14); null otherwise.
    */
   async function promise(tx: UserTx) {
-    const bond = (await read(d.rollup, "bondOf", [me.evm])) as bigint;
+    const bond = (await readOps(ops, "bondOf", [me.evm])) as bigint;
     if (exposure() + tx.amount > bond) return null;
     const p: Promised = {
       txHash: txHash(d.rollup, tx, userBody(tx)),
@@ -209,16 +211,16 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
    * answering while nothing waits in the inbox, start the silence clock with a probe.
    */
   async function standBy() {
-    const myBond = (await read(d.rollup, "bondOf", [me.evm])) as bigint;
-    if (myBond < minBond) return;
+    const [myBond, min] = (await Promise.all([readOps(ops, "bondOf", [me.evm]), minBond()])) as [bigint, bigint];
+    if (myBond < min) return;
     const [activeBond, head, length, eraStart, block] = (await Promise.all([
-      read(d.rollup, "bondOf", [active]),
+      readOps(ops, "bondOf", [active]),
       read(d.rollup, "headInboxEnd"),
       read(d.rollup, "inboxLength"),
-      read(d.rollup, "eraStart"),
+      readOps(ops, "eraStart"),
       publicClient.getBlock(),
     ])) as [bigint, bigint, bigint, bigint, { timestamp: bigint }];
-    let due = activeBond < minBond;
+    let due = activeBond < min;
     if (!due && head < length) {
       const waiting = await inboxAt(d.rollup, head);
       due = block.timestamp >= (waiting.time > eraStart ? waiting.time : eraStart) + takeoverDelay;
@@ -226,11 +228,11 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
     const rank = order.filter((o) => !same(o, active)).indexOf(me.evm);
     if (due) {
       await sleep(rank * STAGGER_MS);
-      if (!same((await read(d.rollup, "sequencer")) as Address, active)) return;
-      const era = (await read(d.rollup, "era")) as bigint;
+      if (!same((await readOps(ops, "sequencer")) as Address, active)) return;
+      const era = (await readOps(ops, "era")) as bigint;
       const signature = signText(me.pq, diana.chainId, takeoverText(d.rollup, me.evm, era));
-      const r = await send(() => write(me, d.rollup, "takeOver", [me.evm, bytesToHex(me.pq.publicKey), signature]));
-      log(`took over from ${active} (${activeBond < minBond ? "unbonded" : "silent"}) in era ${era + 1n}: block ${r.blockNumber}, tx ${r.transactionHash}`);
+      const r = await send(() => writeOps(me, ops, "takeOver", [me.evm, bytesToHex(me.pq.publicKey), signature]));
+      log(`took over from ${active} (${activeBond < min ? "unbonded" : "silent"}) in era ${era + 1n}: block ${r.blockNumber}, tx ${r.transactionHash}`);
       return;
     }
     if (head < length || (await reachable(active))) {
@@ -253,7 +255,7 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
     busy = true;
     try {
       if ((await read(d.rollup, "hatchOpen")) as boolean) return;
-      active = ((await read(d.rollup, "sequencer")) as Address).toLowerCase() as Address;
+      active = ((await readOps(ops, "sequencer")) as Address).toLowerCase() as Address;
       const dropped = await ledger.sync();
       if (dropped > 0n) {
         log(`a challenge dropped ${dropped} batches; back at batch ${ledger.next}`);
@@ -290,7 +292,8 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
       const take = inboxLength - inboxStart > BigInt(maxTxs) ? BigInt(maxTxs) : inboxLength - inboxStart;
       const inbox = await withOpenings(await inboxRange(d.rollup, inboxStart, inboxStart + take));
       if (inbox === null || (inbox.length === 0 && pool.length === 0)) return;
-      if (((await read(d.rollup, "bondOf", [me.evm])) as bigint) < minBond) return log("cannot submit: the bond is below the minimum; top it up with postBond");
+      const [bond, min] = (await Promise.all([readOps(ops, "bondOf", [me.evm]), minBond()])) as [bigint, bigint];
+      if (bond < min) return log(`cannot submit: the bond, ${bond} wei, is below the minimum of ${min} wei, which grows with the escrow; top it up with postBond`);
 
       // The batch's clock: the newest block's time, never before the last batch's.
       const index = ledger.next;

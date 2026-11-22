@@ -1,5 +1,5 @@
 import { createPublicClient, defineChain, getContract, http } from "viem";
-import { exitGovernorAbi, promiseCourtAbi } from "@exitgov/core";
+import { exitGovernorAbi, operatorsAbi, promiseCourtAbi } from "@exitgov/core";
 import type { Address, Hex } from "@exitgov/core";
 
 interface Deployment {
@@ -8,15 +8,16 @@ interface Deployment {
   deployBlock: number;
   sequencer: string;
   watchers: string[];
-  auditor: string;
+  readers: string[];
   promiseCourt: string;
+  operators: string;
   kemKeys: Hex[];
 }
 
 const records = import.meta.glob<Deployment>("../../../deployments/diana-*.json", { eager: true, import: "default" });
 const byName = Object.fromEntries(
   Object.entries(records)
-    .filter(([, d]) => d.version === 4)
+    .filter(([, d]) => d.version === 5)
     .map(([path, d]) => [path.split("/").pop()!.replace(".json", ""), d]),
 );
 
@@ -24,12 +25,12 @@ const byName = Object.fromEntries(
  * Where each deployment's services run by default: the first sequencer on the base port, the
  * watchtowers one and two above it, and the watchers' standby sequencers three and four above.
  */
-const ports: Record<string, number> = { "diana-v4": 8787, "diana-v4-drill": 8797 };
+const ports: Record<string, number> = { "diana-v5": 8787, "diana-v5-drill": 8797 };
 
 const params = new URLSearchParams(location.search);
-export const deploymentName = params.get("deployment") ?? (byName["diana-v4"] ? "diana-v4" : "diana-v4-drill");
+export const deploymentName = params.get("deployment") ?? (byName["diana-v5"] ? "diana-v5" : "diana-v5-drill");
 const deployment = byName[deploymentName];
-if (!deployment) throw new Error(`no version 4 deployment named ${deploymentName}`);
+if (!deployment) throw new Error(`no version 5 deployment named ${deploymentName}`);
 const port = ports[deploymentName] ?? 8787;
 const watchers = deployment.watchers.map((w) => w.toLowerCase() as Address);
 
@@ -50,17 +51,18 @@ export const config = {
   deployments: Object.keys(byName),
   rollup: deployment.rollup as Address,
   promiseCourt: deployment.promiseCourt.toLowerCase() as Address,
+  operatorsContract: deployment.operators.toLowerCase() as Address,
   deployBlock: BigInt(deployment.deployBlock),
   /** The first sequencer; the active one is whichever operator the contract names now. */
   sequencer: deployment.sequencer.toLowerCase() as Address,
   watchers,
   operators: [deployment.sequencer.toLowerCase() as Address, ...watchers],
-  auditor: deployment.auditor.toLowerCase() as Address,
-  /** The ML-KEM-1024 keys a deposit's opening is sealed to: the sequencer's, the watchers' and the auditor's. */
+  readers: deployment.readers.map((r) => r.toLowerCase() as Address),
+  /** The ML-KEM-1024 keys a deposit's opening is sealed to: every operator's and every reader's. */
   kemKeys: deployment.kemKeys,
   // The services are ours; a page served elsewhere can point at them with ?operators=…&watchtowers=…
   operatorApis,
-  watchtowerApis: (params.get("watchtowers") ?? import.meta.env.VITE_WATCHTOWERS ?? `http://localhost:${port + 1},http://localhost:${port + 2}`)
+  watchtowerApis: (params.get("watchtowers") ?? import.meta.env.VITE_WATCHTOWERS ?? [1, 2, 5, 6].map((k) => `http://localhost:${port + k}`).join(","))
     .split(",")
     .filter(Boolean),
 };
@@ -76,10 +78,11 @@ export const client = createPublicClient({ chain, transport: http(config.evmRpc)
 
 export const rollup = getContract({ address: config.rollup, abi: exitGovernorAbi, client });
 export const court = getContract({ address: config.promiseCourt, abi: promiseCourtAbi, client });
+export const ops = getContract({ address: config.operatorsContract, abi: operatorsAbi, client });
 
 /** The API of the operator the contract names as the sequencer now. */
 export async function sequencerApi(): Promise<string> {
-  const active = (await rollup.read.sequencer()).toLowerCase();
+  const active = (await ops.read.sequencer()).toLowerCase();
   const url = config.operatorApis.get(active);
   if (!url) throw new Error(`this page knows no API for the active sequencer ${active}`);
   return url;

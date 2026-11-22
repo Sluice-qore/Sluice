@@ -22,7 +22,8 @@ export function who(a: string): string {
   if (x === config.sequencer) return "the first sequencer";
   const w = config.watchers.indexOf(x as `0x${string}`);
   if (w >= 0) return `watcher ${w + 1}`;
-  if (x === config.auditor) return "the auditor";
+  const r = config.readers.indexOf(x as `0x${string}`);
+  if (r >= 0) return `reader ${r + 1}`;
   return short(a);
 }
 

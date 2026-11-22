@@ -6,6 +6,7 @@ import type { EIP1193Provider } from "viem";
 import {
   commitment,
   exitGovernorAbi,
+  readReceipt,
   exitText,
   guardText,
   KIND_CANCEL,
@@ -20,8 +21,8 @@ import {
   verifyText,
   ZERO_ADDRESS,
 } from "@exitgov/core";
-import type { Address, GuardKind, Hex } from "@exitgov/core";
-import { api, chain, client, config, deploymentName, rollup, sequencerApi } from "./config.js";
+import type { AccountProof, Address, GuardKind, Hex } from "@exitgov/core";
+import { api, chain, client, config, deploymentName, ops, rollup, sequencerApi } from "./config.js";
 import { syncEvents } from "./events.js";
 import { esc, qor, short, utc, who } from "./format.js";
 import { checkAccount, checkPayment } from "./receipt.js";
@@ -217,7 +218,7 @@ function describePolicy(p: PolicyJson): string[] {
 /** Checks a promise in the browser: the signature, the signing operator's bound key, and the bond behind it. */
 async function promiseStatus(p: PromiseJson): Promise<string> {
   const text = promiseText(config.rollup, p.sequencer, p.txHash, p.to, BigInt(p.amount), BigInt(p.batch), BigInt(p.by));
-  const [bound, bond, isOperator] = await Promise.all([rollup.read.keyHash([p.sequencer]), rollup.read.bondOf([p.sequencer]), rollup.read.isOperator([p.sequencer])]);
+  const [bound, bond, isOperator] = await Promise.all([rollup.read.keyHash([p.sequencer]), ops.read.bondOf([p.sequencer]), ops.read.isOperator([p.sequencer])]);
   const signed = isOperator && verifyText(hexToBytes(p.pubkey), config.chainId, text, p.signature) && bound === keccak256(p.pubkey);
   if (!signed) return `<span class="pill bad">bad promise</span> the signature does not verify under an operator's bound key`;
   return `<span class="pill ok">promised</span> signed by ${esc(who(p.sequencer))}: in batch ${esc(p.batch)} or earlier, by ${utc(Number(p.by))}, or its bond pays ${qor(BigInt(p.amount))}. The bond holds ${qor(bond)}`;
@@ -263,6 +264,17 @@ export async function refresh(el: HTMLElement) {
   } else {
     lines.push("<li>No watchtower is answering this page, so your payouts and the accounts you guard cannot be listed.</li>");
   }
+  if (verified) await saveLatestProof(verified.url, tokens.get(verified.url)!, a);
+  const [hatchOpen, batchCount, exited] = await Promise.all([rollup.read.hatchOpen(), rollup.read.batchCount(), rollup.read.hatchExited([a])]);
+  if (hatchOpen && !exited) {
+    const saved = savedProof(a);
+    const last = (batchCount - 1n).toString();
+    lines.push(
+      saved?.batch === last
+        ? `<li><b>The rollup is closed.</b> This browser saved your receipt for its last batch, ${esc(last)}: ${qor(saved.proof.balance)}. <button type="button" id="hatch-saved">Leave with it</button></li>`
+        : `<li><b>The rollup is closed.</b> Leaving needs your receipt for its last batch, ${esc(last)}${saved ? `; this browser saved one for batch ${esc(saved.batch)}` : ""}. An operator or a reader can give you one, or use a receipt file: <input type="file" id="hatch-file" accept="application/json" /></li>`,
+    );
+  }
   for (const s of sent()) {
     const status = s.promise ? await promiseStatus(s.promise) : `<span class="pill mute">no promise</span> the bond already covered other promises`;
     lines.push(
@@ -282,6 +294,59 @@ export async function refresh(el: HTMLElement) {
   el.querySelectorAll<HTMLButtonElement>("[data-proof]").forEach((b) =>
     b.addEventListener("click", () => checkPayment(out, b.dataset.proof as Hex, b.dataset.reference ?? "", false).catch(failInto)),
   );
+  el.querySelector("#hatch-saved")?.addEventListener("click", () => act(el, () => hatchExit(savedProof(a)!.proof, out)));
+  el.querySelector<HTMLInputElement>("#hatch-file")?.addEventListener("change", (e) => {
+    const file = (e.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    act(el, async () => {
+      const r = readReceipt(await file.text());
+      if (r.kind !== "account" || r.rollup.toLowerCase() !== config.rollup) throw new Error("That file is not an account receipt for this deployment.");
+      return hatchExit(r.account, out);
+    });
+  });
+}
+
+/** The account proof this browser last fetched from a watchtower, kept so it can leave through the hatch on its own (SPEC section 15). */
+interface SavedProof {
+  batch: string;
+  proof: AccountProof;
+}
+
+const proofKey = (a: Address) => `exitgov:${config.rollup}:${a}:proof`;
+
+function savedProof(a: Address): SavedProof | null {
+  try {
+    const raw = localStorage.getItem(proofKey(a));
+    if (!raw) return null;
+    const { batch, proof } = JSON.parse(raw) as { batch: string; proof: Record<string, unknown> & { policy: Record<string, unknown> } };
+    const big = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === "string" && /^\d+$/.test(v) ? BigInt(v) : v]));
+    return { batch, proof: { ...big(proof), policy: big(proof.policy) } as unknown as AccountProof };
+  } catch {
+    return null;
+  }
+}
+
+async function saveLatestProof(url: string, token: string, a: Address) {
+  const res = await api<SavedProof>(url, `/proof/${a}`, undefined, token).catch(() => null);
+  if (!res) return;
+  try {
+    localStorage.setItem(proofKey(a), JSON.stringify(res));
+  } catch {
+    // storage is off in this browser; the hatch can still take a receipt file
+  }
+}
+
+/** Queues this account's whole balance in the hatch state, paid to the account itself. An EVM transaction any wallet may send. */
+async function hatchExit(proof: AccountProof, out: HTMLElement) {
+  const provider = window.ethereum;
+  if (!provider) throw new Error("No EVM wallet found in this browser. A hatch exit is an EVM transaction, so it needs one, from any account.");
+  const wallet = createWalletClient({ chain, transport: custom(provider) });
+  const [from] = await wallet.requestAddresses();
+  const hash = await wallet.writeContract({ account: from!, address: config.rollup, abi: exitGovernorAbi, functionName: "hatchExit", args: [proof] });
+  out.innerHTML = `<p>Hatch exit sent: <code>${esc(hash)}</code>. Waiting for its block…</p>`;
+  const r = await client.waitForTransactionReceipt({ hash });
+  if (r.status !== "success") throw new Error(`The hatch exit reverted: ${hash}`);
+  out.innerHTML = `<p class="ok">${qor(proof.balance)} queued to <code>${esc(proof.account)}</code> in block ${r.blockNumber}. The exit budget pays it in turn.</p>`;
 }
 
 async function act(el: HTMLElement, fn: () => Promise<unknown>) {

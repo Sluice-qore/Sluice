@@ -21,12 +21,25 @@ function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: 
     case "BondPosted":
       return { text: `${esc(who(ev.args.from))} added ${qor(ev.args.amount)} to ${esc(who(ev.args.operator))}'s bond, now ${qor(ev.args.bond)}` };
     case "BondWithdrawn":
-      return { text: `${esc(who(ev.args.operator))} withdrew its bond of ${qor(ev.args.amount)}: nothing it signed can cost it any more` };
+      return { text: `${esc(who(ev.args.operator))} withdrew its bond of ${qor(ev.args.amount)}: nothing it signed or vouched for can cost it any more` };
     case "SequencerReplaced":
       return {
         tone: "warn",
-        text: `${esc(who(ev.args.operator))} took over as sequencer from ${esc(who(ev.args.previous))}, ${ev.args.reason === 2 ? "whose bond was below the minimum" : "which had left an inbox entry waiting past the takeover delay"}. Era ${ev.args.era}`,
+        text: `${esc(who(ev.args.operator))} took over as sequencer from ${esc(who(ev.args.previous))}, ${ev.args.reason === 2 ? "whose bond was below the minimum" : `which had left an inbox entry waiting past the takeover delay, and paid it a fine of ${qor(ev.args.fine)}`}. Era ${ev.args.era}`,
       };
+    case "Slashed":
+      return { tone: "bad", text: `${esc(who(ev.args.operator))}'s bond of ${qor(ev.args.amount)} slashed, for a batch it signed or vouched for` };
+    case "BatchConvicted":
+      return {
+        tone: "bad",
+        text: `Batch ${ev.args.index}, already final, proven wrong after all: ${FRAUD[ev.args.reason] ?? `reason ${ev.args.reason}`}. It stays, since later batches build on it, but ${qor(ev.args.slashed)} of bonds is slashed and payouts freeze so the watchers can veto what it queued`,
+      };
+    case "DataDemanded":
+      return { tone: "warn", text: `${esc(who(ev.args.reader))} could not open batch ${ev.args.index} and signed a demand for its data` };
+    case "HatchPoolFunded":
+      return { text: `The hatch opened: ${esc(who(ev.args.sequencer))}'s bond of ${qor(ev.args.amount)} now pays whoever queues the exits` };
+    case "HatchRewardPaid":
+      return { text: `${esc(who(ev.args.to))} paid ${qor(ev.args.amount)} from the hatch pool for queueing an exit or a refund` };
     case "BatchSubmitted":
       submittedAt.set(ev.args.index, ev.blockNumber);
       return {

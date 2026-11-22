@@ -3,7 +3,7 @@ import type { ChildProcess } from "node:child_process";
 import { createWriteStream, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { basePort, DEPLOYMENT, loadDeployment, STATE_DIR } from "./config.js";
+import { basePort, DEPLOYMENT, loadDeployment, readerPort, STATE_DIR } from "./config.js";
 import { keyNames, loadActor } from "./keys.js";
 
 /** A service that stayed up this long has its restart delay reset. */
@@ -21,8 +21,8 @@ interface Service {
 }
 
 /**
- * Runs every service of the deployment whose key we hold: the first sequencer, and a watchtower
- * with its standby sequencer for each watcher. A service that exits, for instance because the
+ * Runs every service of the deployment whose key we hold: the first sequencer, a watchtower with
+ * its standby sequencer for each watcher, and a watchtower for each reader. A service that exits, for instance because the
  * public RPC or REST API did not answer while it started, is restarted after 1 s, then 2, 4 and so
  * on up to a minute. Each writes to .state/<deployment>/logs/<name>.log.
  */
@@ -38,6 +38,10 @@ export async function runAll() {
     const name = ours.get(w.toLowerCase());
     if (name) services.push({ name, args: ["watchtower", name, String(base + 1 + i), "--standby"], started: 0, failures: 0 });
   });
+  for (const r of d.readers ?? []) {
+    const name = ours.get(r.toLowerCase());
+    if (name) services.push({ name, args: ["watchtower", name, String(readerPort(d, r))], started: 0, failures: 0 });
+  }
   if (services.length === 0) throw new Error(`we hold no operator key of ${DEPLOYMENT}`);
 
   const logs = resolve(STATE_DIR, "logs");

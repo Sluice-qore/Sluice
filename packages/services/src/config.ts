@@ -7,11 +7,11 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 export const KEYS_DIR = resolve(ROOT, ".keys");
 
 /**
- * Which deployment the commands act on: a file in deployments/. "diana-v4" is the main version 4
- * deployment and "diana-v4-drill" its short-fused twin; "diana-v3" and "diana-v3-drill" are
- * version 3, "diana-v2" and "diana-drill" version 2, and "diana" version 1.
+ * Which deployment the commands act on: a file in deployments/. "diana-v5" is the main version 5
+ * deployment and "diana-v5-drill" its short-fused twin; "diana-v4" and "diana-v4-drill" are
+ * version 4, and so on back to "diana", version 1.
  */
-export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v4";
+export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v5";
 export const STATE_DIR = resolve(ROOT, ".state", DEPLOYMENT);
 
 export interface Network {
@@ -51,10 +51,13 @@ export interface Deployment {
    * page can seal without QoreChain's REST API, which browsers cannot call.
    */
   kemKeys?: Hex[];
+  /** Version 5: the operators contract the governor created, and the readers. */
+  operators?: Address;
+  readers?: Address[];
 }
 
 /** Where each deployment's services listen by default; main and drill must not share ports. */
-const BASE_PORTS: Record<string, number> = { "diana-v4": 8787, "diana-v4-drill": 8797, "diana-v3": 8787, "diana-v3-drill": 8797 };
+const BASE_PORTS: Record<string, number> = { "diana-v5": 8787, "diana-v5-drill": 8797, "diana-v4": 8787, "diana-v4-drill": 8797 };
 export const basePort = () => BASE_PORTS[DEPLOYMENT] ?? 8787;
 
 /**
@@ -74,6 +77,9 @@ export function operatorApis(d: Deployment): Map<string, string> {
 /** The operators in a fixed order: the first sequencer, then the watchers as the deployment lists them. */
 export const operators = (d: Deployment): Address[] => [d.sequencer, ...d.watchers].map((a) => a.toLowerCase() as Address);
 
+/** Each reader's watchtower port: five and six above the base, after the watchers' and the standbys'. */
+export const readerPort = (d: Deployment, reader: Address) => basePort() + 5 + (d.readers ?? []).map((r) => r.toLowerCase()).indexOf(reader.toLowerCase());
+
 export const deploymentFile = (name = DEPLOYMENT) => resolve(ROOT, "deployments", `${name}.json`);
 
 /**
@@ -87,7 +93,7 @@ export function windowTargets(): Address[] {
     .filter((f) => f.endsWith(".json"))
     .map((f) => JSON.parse(readFileSync(resolve(dir, f), "utf8")) as Deployment)
     .filter((d) => d.version >= 2)
-    .flatMap((d) => (d.promiseCourt ? [d.rollup, d.promiseCourt] : [d.rollup]))
+    .flatMap((d) => [d.rollup, d.promiseCourt, d.operators].filter((a): a is Address => a !== undefined))
     .sort();
 }
 

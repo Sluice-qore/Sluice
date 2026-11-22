@@ -1,5 +1,5 @@
 import type { Hex } from "@exitgov/core";
-import { api, client, config, rollup } from "./config.js";
+import { api, client, config, ops, rollup } from "./config.js";
 import { esc, plural, qor, utc, who } from "./format.js";
 
 export interface BoardState {
@@ -31,8 +31,8 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
   const [escrow, active, era, budget, frozenUntil, batchCount, attested, inboxLength, inboxEnd, claimCount, queueHead, headState, blockedFrom, hatchOpen, block] =
     await Promise.all([
       rollup.read.escrow(),
-      rollup.read.sequencer(),
-      rollup.read.era(),
+      ops.read.sequencer(),
+      ops.read.era(),
       rollup.read.budgetNow(),
       rollup.read.frozenUntil(),
       rollup.read.batchCount(),
@@ -49,7 +49,7 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
   const [available, capacity, refillPerHour] = budget;
   const head = batchCount > 0n ? await rollup.read.getBatch([batchCount - 1n]) : null;
   const [supply, exited] = [head?.supply ?? 0n, head?.exited ?? 0n];
-  const bonds = await Promise.all(config.operators.map((o) => rollup.read.bondOf([o])));
+  const [bonds, minBond, hatchPool] = await Promise.all([Promise.all(config.operators.map((o) => ops.read.bondOf([o]))), ops.read.minBond(), ops.read.hatchPool()]);
   const activeOperator = active.toLowerCase();
   const operatorList = config.operators
     .map((o, i) => `${o === activeOperator ? "<b>" : ""}${esc(who(o))}${o === activeOperator ? " (active)</b>" : ""} ${qor(bonds[i]!)}`)
@@ -90,7 +90,8 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
       <li>${batchCount} live batches, ${attested} vouched for; latest final: ${latestFinal >= 0n ? `batch ${latestFinal}` : "none yet"}${note ? `; ${esc(note)}` : ""}</li>
       <li>Inbox: ${inboxEnd} of ${inboxLength} deposits and forced exits taken into batches${waiting > 0n ? `, ${waiting} waiting` : ""}. ${inboxNote}</li>
       <li>${claimCount} payouts claimed, ${queueHead} fully paid.</li>
-      <li>Sequencer: ${esc(who(activeOperator))}${era > 0n ? `, after ${plural(era, "takeover")}` : ""}. Operators and their bonds: ${operatorList}. A bond is lost to a fraud proof against a batch its operator signed, and pays the promises that operator breaks</li>
+      <li>Sequencer: ${esc(who(activeOperator))}${era > 0n ? `, after ${plural(era, "takeover")}` : ""}. Operators and their bonds: ${operatorList}; each needs ${qor(minBond)} to sequence or vouch, a minimum that grows with the escrow. A bond is lost to a fraud proof against a batch its operator signed or vouched for, even after the batch is final, and pays the promises that operator breaks${hatchPool > 0n ? `. The last sequencer's ${qor(hatchPool)} pays whoever queues the hatch exits` : ""}</li>
+      <li>Readers: ${config.readers.map((r) => esc(who(r))).join(", ")}. They read every batch and can demand the data of one they cannot open; they cannot freeze, vouch or move funds</li>
       <li>block ${block.number}, read just now from <code>${esc(config.evmRpc)}</code></li>
     </ul>
     <ul class="facts">${watchers.join("")}</ul>`;

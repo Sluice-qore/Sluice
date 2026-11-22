@@ -239,14 +239,20 @@ export class Ledger {
       }
       const entries = await inboxRange(this.d.rollup, live.header.inboxStart, live.header.inboxEnd);
       await this.keys.load(senders(b.plaintext));
-      const v = checkBatch({
-        state: this.state,
-        rules: this.keys.rules(),
-        header: live.header,
-        salt: b.salt,
-        plaintext: b.plaintext,
-        inbox: (x) => entries.find((e) => e.index === x),
-      });
+      const check = (convicted: boolean) =>
+        checkBatch({
+          state: this.state,
+          rules: this.keys.rules(),
+          header: live.header,
+          salt: b.salt,
+          plaintext: b.plaintext,
+          inbox: (x) => entries.find((e) => e.index === x),
+          convicted,
+        });
+      let v = check(false);
+      // A wrong batch that is final stays, convicted (SPEC section 11); if only a payout lied, its
+      // state is honest and the rollup carries on from it.
+      if (v.kind !== "ok" && ((await read(this.d.rollup, "isFinal", [i])) as boolean)) v = check(true);
       if (v.kind !== "ok") throw new Error(`batch ${i} does not replay (${v.kind}); waiting for a watcher to prove it wrong`);
       this.append(b, v.next);
     }

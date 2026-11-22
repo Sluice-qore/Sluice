@@ -120,16 +120,17 @@ export function openingsOf(rollup: Address, header: BatchHeader, plaintext: Hex)
 
 const sameState = (s: StateOpening, e: PlainEntry) =>
   s.accountsRoot === e.accountsRoot && s.supply === e.supply && s.exited === e.exited;
-const sameOutcome = (step: Step, e: PlainEntry) =>
-  sameState(step.post, e) &&
-  step.payTo.toLowerCase() === e.payTo.toLowerCase() &&
-  step.payAmount === e.payAmount &&
-  // A created leaf has a nonzero blind; a transition that creates none records 0.
-  (step.created ? BigInt(e.blind) !== 0n : BigInt(e.blind) === 0n);
+const samePayout = (step: Step, e: PlainEntry) => step.payTo.toLowerCase() === e.payTo.toLowerCase() && step.payAmount === e.payAmount;
+// A created leaf has a nonzero blind; a transition that creates none records 0.
+const sameBlind = (step: Step, e: PlainEntry) => (step.created ? BigInt(e.blind) !== 0n : BigInt(e.blind) === 0n);
 
 /**
  * Re-checks a batch against the trusted state at its prevState and returns the cheapest
  * provable fault, or the state after the batch with the payouts it records.
+ *
+ * `convicted`: the batch was already proven wrong after it was final, and stays (SPEC section 11).
+ * If only its payouts lied, its state is honest and is accepted, so the rollup can be followed
+ * past it; the payouts that lied are left out, since the watchers veto their claims.
  */
 export function checkBatch(args: {
   state: RollupState;
@@ -138,6 +139,7 @@ export function checkBatch(args: {
   salt: Hex;
   plaintext: Hex;
   inbox(index: bigint): InboxEntry | undefined;
+  convicted?: boolean;
 }): Verdict {
   const { header, rules, salt, plaintext } = args;
   if (plaintextHash(salt, plaintext) !== header.plaintextHash) {
@@ -224,8 +226,11 @@ export function checkBatch(args: {
       }
       step = state.applyUser(tx, header.time, e.blind, rules);
     }
-    if (!sameOutcome(step, e)) return fault("wrong state, payout or blind", step.first, step.second ?? unused, pubkey);
-    if (step.payAmount > 0n) payouts.push({ opening: opening(i), from: payerOf(step) });
+    const paysRight = samePayout(step, e);
+    if (!sameState(step.post, e) || !sameBlind(step, e) || (!paysRight && !args.convicted)) {
+      return fault("wrong state, payout or blind", step.first, step.second ?? unused, pubkey);
+    }
+    if (step.payAmount > 0n && paysRight) payouts.push({ opening: opening(i), from: payerOf(step) });
   }
   return { kind: "ok", next: state, payouts };
 }

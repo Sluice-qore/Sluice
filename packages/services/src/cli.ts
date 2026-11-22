@@ -17,6 +17,7 @@ import {
   receiptJson,
   referenceHash,
   resumeText,
+  vetoText,
   signinText,
   signText,
   stateDigest,
@@ -26,7 +27,7 @@ import {
   ZERO_ADDRESS,
 } from "@exitgov/core";
 import type { AccountProof, Address, Hex, Opening, Payment } from "@exitgov/core";
-import { deployAdjudicator, deployGovernor, publicClient, read, write, writeCourt } from "./chain.js";
+import { deployAdjudicator, deployGovernor, publicClient, read, readOps, write, writeCourt, writeOps } from "./chain.js";
 import type { GovernorConfig } from "./chain.js";
 import { basePort, DEPLOYMENT, deploymentFile, diana, loadDeployment, operatorApis, operators, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
@@ -59,7 +60,8 @@ const PARAMS = {
     policyDelay: 86400n,
     answerWindow: 3600n,
     budgetFloor: 10n * WEI,
-    minBond: 5n * WEI,
+    bondFloor: 5n * WEI,
+    bondBps: 2000,
     minDeposit: WEI,
     minExit: WEI / 10n,
   },
@@ -74,7 +76,8 @@ const PARAMS = {
     policyDelay: 300n,
     answerWindow: 180n,
     budgetFloor: 5n * WEI,
-    minBond: WEI,
+    bondFloor: WEI,
+    bondBps: 2000,
     minDeposit: WEI / 10n,
     minExit: WEI / 100n,
   },
@@ -110,8 +113,9 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   withdraw-bond <operator>        pay a replaced operator its bond, once nothing it signed can cost it
   alarm <watcher> <batch> <reason 1|2|3>   freeze payouts with a signed alarm
   resume                          lift the freeze with both watchers' signatures
+  veto <claim>                    while frozen, drop one queued claim with both watchers' signatures
   hatch                           open the escape hatch, once it is due
-  hatch-exit <name>               queue an account's hatch exit (proof from a watchtower)
+  hatch-exit <name> [receipt]     queue an account's hatch exit, with a saved account receipt for the last batch or a watchtower's proof
   refund <inbox index>            queue the refund of a deposit no batch consumed
   drill mint <from> <to> <QOR>    the active sequencer's real key signs a transfer batch that also credits it 3 QOR
   drill redirect <from> <to> <QOR>  the active sequencer's real key signs an exit whose payout goes to itself
@@ -182,35 +186,38 @@ async function main(argv: string[]) {
     }
     case "deploy": {
       const p = args.includes("--drill") ? PARAMS.drill : PARAMS.main;
-      const [seq, w1, w2, auditor] = await Promise.all(["sequencer", "watcher-1", "watcher-2", "auditor"].map(loadActor));
+      const [seq, w1, w2, r1, r2] = await Promise.all(["sequencer", "watcher-1", "watcher-2", "auditor", "reader-2"].map(loadActor));
       const watchers = [w1!.evm, w2!.evm].sort();
+      const readers = [r1!.evm, r2!.evm];
       const adjudicator = await deployAdjudicator(seq!);
       console.log(`Adjudicator ${adjudicator.address} in block ${adjudicator.block}: ${adjudicator.hash}`);
       const config: GovernorConfig = {
         chainId: diana.chainId,
         sequencer: seq!.evm,
         watchers,
-        auditor: auditor!.evm,
+        readers,
         adjudicator: adjudicator.address,
         resumeQuorum: 2,
         ...p,
         burstBps: 200,
         refillBpsPerHour: 2000,
-        maxTxsPerBatch: 16,
+        maxTxsPerBatch: 32,
       };
-      const g = await deployGovernor(seq!, config, p.minBond);
-      const kemKeys = await Promise.all([seq!.evm, ...watchers, auditor!.evm].map(async (a) => bytesToHex(await registryKemKey(a))));
+      const g = await deployGovernor(seq!, config, p.bondFloor);
+      const kemKeys = await Promise.all([seq!.evm, ...watchers, ...readers].map(async (a) => bytesToHex(await registryKemKey(a))));
       const record: Deployment = {
         network: diana.chainId,
-        version: 4,
+        version: 5,
         rollup: g.address,
         adjudicator: adjudicator.address,
         promiseCourt: ((await read(g.address, "promiseCourt")) as Address).toLowerCase() as Address,
+        operators: ((await read(g.address, "operators")) as Address).toLowerCase() as Address,
         deployTx: g.hash,
         deployBlock: g.block,
         sequencer: seq!.evm,
         watchers,
-        auditor: auditor!.evm,
+        auditor: readers[0]!,
+        readers,
         kemKeys,
       };
       mkdirSync(dirname(deploymentFile()), { recursive: true });
@@ -222,14 +229,17 @@ async function main(argv: string[]) {
       const d = loadDeployment();
       console.log(`${DEPLOYMENT}: rollup ${d.rollup} (adjudicator ${d.adjudicator}) on ${d.network}`);
       console.log(`signing prefix: ${hexToString((await read(d.rollup, "signingPrefix")) as `0x${string}`)}`);
-      for (const name of ["sequencer", "watcher-1", "watcher-2", "auditor"]) {
+      for (const name of ["sequencer", "watcher-1", "watcher-2", "auditor", "reader-2"]) {
         const a = await loadActor(name);
         const bound = await read(d.rollup, "keyHash", [a.evm]);
         console.log(`${name.padEnd(10)} bound key ${bound === keccak256(bytesToHex(a.pq.publicKey)) ? "matches" : "DIFFERS FROM"} our ML-DSA-87 key`);
       }
-      const [active, era, escrow, batches, attested, inbox, inboxEnd, claims, head, frozenUntil, budget, hatchOpen] = await Promise.all([
-        read(d.rollup, "sequencer"),
-        read(d.rollup, "era"),
+      const ops = d.operators!;
+      const [active, era, minBond, hatchPool, escrow, batches, attested, inbox, inboxEnd, claims, head, frozenUntil, budget, hatchOpen] = await Promise.all([
+        readOps(ops, "sequencer"),
+        readOps(ops, "era"),
+        readOps(ops, "minBond"),
+        readOps(ops, "hatchPool"),
         read(d.rollup, "escrow"),
         read(d.rollup, "batchCount"),
         read(d.rollup, "attestedCount"),
@@ -245,8 +255,9 @@ async function main(argv: string[]) {
       const last = (batches as bigint) > 0n ? ((await read(d.rollup, "getBatch", [(batches as bigint) - 1n])) as { supply: bigint; exited: bigint }) : null;
       const [supply, exited] = [last?.supply ?? 0n, last?.exited ?? 0n];
       const frozen = Number(frozenUntil) * 1000 > Date.now();
-      const bonds = await Promise.all(operators(d).map(async (o) => `${o}${(o as string) === (active as string).toLowerCase() ? " (active)" : ""} ${formatEther((await read(d.rollup, "bondOf", [o])) as bigint)} QOR`));
-      console.log(`sequencer era ${era}; operators and bonds: ${bonds.join(", ")}`);
+      const bonds = await Promise.all(operators(d).map(async (o) => `${o}${(o as string) === (active as string).toLowerCase() ? " (active)" : ""} ${formatEther((await readOps(ops, "bondOf", [o])) as bigint)} QOR`));
+      console.log(`sequencer era ${era}; operators and bonds: ${bonds.join(", ")}; minimum bond ${formatEther(minBond as bigint)} QOR`);
+      console.log(`readers: ${(d.readers ?? []).join(", ")}${(hatchPool as bigint) > 0n ? `; hatch pool ${formatEther(hatchPool as bigint)} QOR` : ""}`);
       console.log(`escrow ${formatEther(escrow as bigint)} QOR`);
       console.log(`books: ${formatEther(supply)} QOR in accounts + ${formatEther(exited)} QOR sent out = ${formatEther(supply + exited)} QOR deposited`);
       console.log(`budget ${formatEther(available)} of ${formatEther(capacity)} QOR, refill ${formatEther(perHour)} QOR an hour${frozen ? `, FROZEN until ${new Date(Number(frozenUntil) * 1000).toISOString()}` : ""}`);
@@ -377,7 +388,7 @@ async function main(argv: string[]) {
       const b = BigInt(need(args[1], "batch"));
       const bt = (await read(d.rollup, "getBatch", [b])) as { postState: `0x${string}`; dataHash: `0x${string}` };
       const sig = signText(signer.pq, diana.chainId, attestText(d.rollup, signer.evm, b, bt.postState, bt.dataHash));
-      const r = await write(signer, d.rollup, "attest", [b, signer.evm, bytesToHex(signer.pq.publicKey), sig]);
+      const r = await writeOps(signer, d.operators!, "attest", [b, signer.evm, bytesToHex(signer.pq.publicKey), sig]);
       console.log(`${signer.name} attested batch ${b}: ${r.transactionHash}`);
       return;
     }
@@ -396,23 +407,23 @@ async function main(argv: string[]) {
     case "bond": {
       const d = loadDeployment();
       const [payer, operator] = await Promise.all([loadActor(need(args[0], "payer")), address(need(args[1], "operator"))]);
-      const r = await write(payer, d.rollup, "postBond", [operator], toWei(need(args[2], "QOR")));
-      console.log(`bond posted for ${operator}: ${formatEther((await read(d.rollup, "bondOf", [operator])) as bigint)} QOR. ${r.transactionHash}`);
+      const r = await writeOps(payer, d.operators!, "postBond", [operator], toWei(need(args[2], "QOR")));
+      console.log(`bond posted for ${operator}: ${formatEther((await readOps(d.operators!, "bondOf", [operator])) as bigint)} QOR. ${r.transactionHash}`);
       return;
     }
     case "takeover": {
       const d = loadDeployment();
       const op = await loadActor(need(args[0], "operator"));
-      const era = (await read(d.rollup, "era")) as bigint;
+      const era = (await readOps(d.operators!, "era")) as bigint;
       const signature = signText(op.pq, diana.chainId, takeoverText(d.rollup, op.evm, era));
-      const r = await write(op, d.rollup, "takeOver", [op.evm, bytesToHex(op.pq.publicKey), signature]);
+      const r = await writeOps(op, d.operators!, "takeOver", [op.evm, bytesToHex(op.pq.publicKey), signature]);
       console.log(`${op.name} is the sequencer from era ${era + 1n}: ${r.transactionHash}`);
       return;
     }
     case "withdraw-bond": {
       const d = loadDeployment();
       const op = await address(need(args[0], "operator"));
-      const r = await write(await loadActor("sequencer"), d.rollup, "withdrawBond", [op]);
+      const r = await writeOps(await loadActor("sequencer"), d.operators!, "withdrawBond", [op]);
       console.log(`paid ${op} its bond: ${r.transactionHash}`);
       return;
     }
@@ -436,6 +447,15 @@ async function main(argv: string[]) {
       console.log(`resumed by both watchers: ${r.transactionHash}`);
       return;
     }
+    case "veto": {
+      const d = loadDeployment();
+      const claimId = BigInt(need(args[0], "claim"));
+      const ws = (await Promise.all(["watcher-1", "watcher-2"].map(loadActor))).sort((x, y) => (x.evm < y.evm ? -1 : 1));
+      const sigs = ws.map((w) => signText(w.pq, diana.chainId, vetoText(d.rollup, w.evm, claimId)));
+      const r = await write(ws[0]!, d.rollup, "veto", [claimId, ws.map((w) => w.evm), ws.map((w) => bytesToHex(w.pq.publicKey)), sigs]);
+      console.log(`claim ${claimId} vetoed by both watchers: ${r.transactionHash}`);
+      return;
+    }
     case "hatch": {
       const r = await write(await loadActor("watcher-1"), loadDeployment().rollup, "openHatch", []);
       console.log(`escape hatch opened: ${r.transactionHash}`);
@@ -444,9 +464,12 @@ async function main(argv: string[]) {
     case "hatch-exit": {
       const d = loadDeployment();
       const a = await loadActor(need(args[0], "name"));
-      const token = await signIn(WATCHTOWER, d, a);
-      const { proof } = (await api(WATCHTOWER, `/proof/${a.evm}`, undefined, token)) as { proof: AccountProof };
-      const p = revive(proof);
+      // A saved account receipt for the last batch needs nobody; otherwise a watchtower builds the proof.
+      const saved = args[1] ? readReceipt(readFileSync(args[1], "utf8")) : null;
+      if (saved && saved.kind !== "account") throw new Error(`${args[1]} is not an account receipt`);
+      const p = saved?.kind === "account"
+        ? saved.account
+        : revive(((await api(WATCHTOWER, `/proof/${a.evm}`, undefined, await signIn(WATCHTOWER, d, a))) as { proof: AccountProof }).proof);
       const r = await write(a, d.rollup, "hatchExit", [p]);
       console.log(`hatch exit of ${formatEther(p.balance)} QOR queued: ${r.transactionHash}`);
       return;
@@ -468,7 +491,7 @@ async function main(argv: string[]) {
         const signer = await loadActor(voucher);
         const bt = (await read(d.rollup, "getBatch", [res.index])) as { postState: Hex; dataHash: Hex };
         const sig = signText(signer.pq, diana.chainId, attestText(d.rollup, signer.evm, res.index, bt.postState, bt.dataHash));
-        const r = await write(signer, d.rollup, "attest", [res.index, signer.evm, bytesToHex(signer.pq.publicKey), sig]);
+        const r = await writeOps(signer, d.operators!, "attest", [res.index, signer.evm, bytesToHex(signer.pq.publicKey), sig]);
         console.log(`${signer.name} vouched for it in block ${r.blockNumber}: ${r.transactionHash}`);
       }
       if (kind === "mint") console.log(`honest state ${stateDigest(res.honest.post)}\nclaimed state ${stateDigest(res.lie.post)} (credits the sequencer 3 QOR; the totals still balance)`);
@@ -534,7 +557,7 @@ const WATCHTOWER = process.env.WATCHTOWER ?? `http://localhost:${basePort() + 1}
 /** The active sequencer's API: the operator the contract names now. */
 async function sequencerApi(d: Deployment): Promise<string> {
   if (process.env.SEQUENCER) return process.env.SEQUENCER;
-  const active = ((await read(d.rollup, "sequencer")) as Address).toLowerCase();
+  const active = ((await readOps(d.operators!, "sequencer")) as Address).toLowerCase();
   const url = operatorApis(d).get(active);
   if (!url) throw new Error(`no API known for the active sequencer ${active}; set SEQUENCER`);
   return url;
@@ -548,7 +571,7 @@ function operatorPort(d: Deployment, operator: Address): number {
 
 /** Our key for the operator the contract names as the sequencer now. */
 async function activeActor(d: Deployment): Promise<Actor> {
-  const active = ((await read(d.rollup, "sequencer")) as Address).toLowerCase();
+  const active = ((await readOps(d.operators!, "sequencer")) as Address).toLowerCase();
   for (const name of keyNames()) {
     const a = await loadActor(name);
     if (a.evm === active) return a;

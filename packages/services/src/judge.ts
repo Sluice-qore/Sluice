@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseEventLogs } from "viem";
 import type { Hex } from "viem";
-import { exitGovernorAbi, getLogsChunked, readReceipt, verifyReceipt } from "@exitgov/core";
+import { exitGovernorAbi, getLogsChunked, operatorsAbi, readReceipt, verifyReceipt } from "@exitgov/core";
 import type { Address } from "@exitgov/core";
 import { publicClient } from "./chain.js";
 import { diana, ROOT } from "./config.js";
@@ -28,6 +28,8 @@ const section = (title: string) => console.log(`\n${title}`);
 const ZERO = `0x${"0".repeat(64)}`;
 const read = <T>(rollup: Address, functionName: string, args: unknown[] = []) =>
   publicClient.readContract({ address: rollup, abi: exitGovernorAbi, functionName, args } as never) as Promise<T>;
+const readOps = <T>(operators: Address, functionName: string, args: unknown[] = []) =>
+  publicClient.readContract({ address: operators, abi: operatorsAbi, functionName, args } as never) as Promise<T>;
 
 function tests() {
   section("Tests");
@@ -52,19 +54,23 @@ async function deployment(name: string) {
   check("the contract is deployed", (code?.length ?? 0) > 2, `${((code?.length ?? 2) - 2) / 2} bytes of code`);
   const court = await read<Address>(d.rollup, "promiseCourt");
   check("its promise court is the one recorded", court.toLowerCase() === d.promiseCourt?.toLowerCase(), court);
+  const ops = await read<Address>(d.rollup, "operators");
+  check("its operators contract is the one recorded", ops.toLowerCase() === d.operators?.toLowerCase(), ops);
 
-  const accounts = [d.sequencer, ...d.watchers, d.auditor];
+  const accounts = [d.sequencer, ...d.watchers, ...(d.readers ?? [])];
   const bound = await Promise.all(accounts.map((a) => read<Hex>(d.rollup, "keyHash", [a])));
-  check("every operator's and the auditor's ML-DSA-87 key is bound", bound.every((k) => k !== ZERO), `${bound.length} keys`);
+  check("every operator's and every reader's ML-DSA-87 key is bound", bound.every((k) => k !== ZERO), `${bound.length} keys`);
+  const readers = await Promise.all((d.readers ?? []).map((r) => read<boolean>(d.rollup, "isReader", [r])));
+  check("the readers are the ones recorded", readers.length > 0 && readers.every(Boolean), `${readers.length} readers`);
 
   const [active, era, minBond, count, inboxEnd] = await Promise.all([
-    read<Address>(d.rollup, "sequencer"),
-    read<bigint>(d.rollup, "era"),
-    read<bigint>(d.rollup, "minBond"),
+    readOps<Address>(ops, "sequencer"),
+    readOps<bigint>(ops, "era"),
+    readOps<bigint>(ops, "minBond"),
     read<bigint>(d.rollup, "batchCount"),
     read<bigint>(d.rollup, "headInboxEnd"),
   ]);
-  const bond = await read<bigint>(d.rollup, "bondOf", [active]);
+  const bond = await readOps<bigint>(ops, "bondOf", [active]);
   check("the active sequencer is bonded", bond >= minBond, `${active}, era ${era}, bond ${bond} of at least ${minBond} wei`);
 
   let deposited = 0n;
@@ -87,13 +93,20 @@ async function deployment(name: string) {
 
 async function drillHistory(d: Deployment) {
   section("What the drill deployment's history shows");
-  const logs = await getLogsChunked(publicClient, d.rollup, BigInt(d.deployBlock), await publicClient.getBlockNumber({ cacheTime: 0 }));
-  const events = parseEventLogs({ abi: exitGovernorAbi, logs });
-  const replaced = events.filter((e) => e.eventName === "SequencerReplaced") as { args: { reason: number; era: bigint } }[];
-  check("a silent sequencer was replaced", replaced.some((e) => e.args.reason === 1));
+  const head = await publicClient.getBlockNumber({ cacheTime: 0 });
+  const [rollupLogs, opsLogs] = await Promise.all([
+    getLogsChunked(publicClient, d.rollup, BigInt(d.deployBlock), head),
+    getLogsChunked(publicClient, d.operators!, BigInt(d.deployBlock), head),
+  ]);
+  const events = parseEventLogs({ abi: exitGovernorAbi, logs: rollupLogs });
+  const opsEvents = parseEventLogs({ abi: operatorsAbi, logs: opsLogs });
+  const replaced = opsEvents.filter((e) => e.eventName === "SequencerReplaced");
+  check("a silent sequencer was replaced, and paid its replacement a fine", replaced.some((e) => e.args.reason === 1 && e.args.fine > 0n));
   check("an unbonded sequencer was replaced", replaced.some((e) => e.args.reason === 2));
   check("a wrong batch was proven wrong and dropped", events.some((e) => e.eventName === "BatchRejected"));
-  check("a replaced operator withdrew its bond", events.some((e) => e.eventName === "BondWithdrawn"));
+  check("a final wrong batch was convicted", events.some((e) => e.eventName === "BatchConvicted"));
+  check("a reader demanded data it could not open", events.some((e) => e.eventName === "DataDemanded"));
+  check("a replaced operator withdrew its bond", opsEvents.some((e) => e.eventName === "BondWithdrawn"));
 }
 
 async function receipts(deployments: Deployment[]) {
@@ -169,8 +182,8 @@ async function evidence() {
 }
 
 if (!process.argv.includes("--no-tests")) tests();
-const main = await deployment("diana-v4");
-const drill = await deployment("diana-v4-drill");
+const main = await deployment("diana-v5");
+const drill = await deployment("diana-v5-drill");
 await drillHistory(drill);
 await receipts([main, drill]);
 await evidence();

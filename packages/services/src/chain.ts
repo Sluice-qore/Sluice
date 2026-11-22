@@ -2,7 +2,7 @@ import { createPublicClient, createWalletClient, defineChain, http } from "viem"
 import type { Abi, ContractConstructorArgs, ContractFunctionArgs, ContractFunctionName, Hash, TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { classifyEvmWindowRejection } from "@qorechain/sdk";
-import { adjudicatorAbi, exitGovernorAbi, getLogsChunked, promiseCourtAbi } from "@exitgov/core";
+import { adjudicatorAbi, exitGovernorAbi, getLogsChunked, operatorsAbi, promiseCourtAbi } from "@exitgov/core";
 import type { Address } from "@exitgov/core";
 import { adjudicatorBytecode, exitGovernorBytecode } from "./artifact.js";
 import { diana } from "./config.js";
@@ -23,6 +23,7 @@ export function walletFor(actor: Actor) {
 
 type Writable = ContractFunctionName<typeof exitGovernorAbi, "nonpayable" | "payable">;
 type CourtWritable = ContractFunctionName<typeof promiseCourtAbi, "nonpayable">;
+type OpsWritable = ContractFunctionName<typeof operatorsAbi, "nonpayable" | "payable">;
 
 export function write<F extends Writable>(
   actor: Actor,
@@ -41,6 +42,17 @@ export function writeCourt<F extends CourtWritable>(
   args: ContractFunctionArgs<typeof promiseCourtAbi, "nonpayable", F>,
 ): Promise<TransactionReceipt> {
   return send(actor, court, promiseCourtAbi as Abi, functionName, args as readonly unknown[]);
+}
+
+/** A call to the operators contract: bonds, takeovers, withdrawals and attestations (SPEC section 17). */
+export function writeOps<F extends OpsWritable>(
+  actor: Actor,
+  operators: Address,
+  functionName: F,
+  args: ContractFunctionArgs<typeof operatorsAbi, "nonpayable" | "payable", F>,
+  value?: bigint,
+): Promise<TransactionReceipt> {
+  return send(actor, operators, operatorsAbi as Abi, functionName, args as readonly unknown[], value);
 }
 
 /** Simulate, send and wait. A revert surfaces with its decoded error before any gas is spent. */
@@ -115,4 +127,12 @@ export function read<F extends ContractFunctionName<typeof exitGovernorAbi, "vie
   args?: ContractFunctionArgs<typeof exitGovernorAbi, "view" | "pure", F>,
 ) {
   return publicClient.readContract({ address: rollup, abi: exitGovernorAbi, functionName, args } as never);
+}
+
+export function readOps<F extends ContractFunctionName<typeof operatorsAbi, "view" | "pure">>(
+  operators: Address,
+  functionName: F,
+  args?: ContractFunctionArgs<typeof operatorsAbi, "view" | "pure", F>,
+) {
+  return publicClient.readContract({ address: operators, abi: operatorsAbi, functionName, args } as never);
 }

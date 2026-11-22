@@ -3,6 +3,7 @@ import type { Hex, Log } from "viem";
 import {
   alarmText,
   attestText,
+  demandText,
   checkBatch,
   decodePlaintext,
   exitGovernorAbi,
@@ -21,7 +22,7 @@ import {
   headerState,
 } from "@exitgov/core";
 import type { Address, BatchHeader, Opening, Verdict } from "@exitgov/core";
-import { errorText, getLogs, publicClient, read, write, writeCourt } from "./chain.js";
+import { errorText, getLogs, publicClient, read, readOps, write, writeCourt, writeOps } from "./chain.js";
 import { diana, loadDeployment, windowTargets } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
@@ -67,13 +68,21 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const log = (msg: string) => console.log(`${new Date().toISOString()} ${name} ${msg}`);
   const send = txQueue(me, WINDOW_UQOR, windowTargets(), log);
   if (sequencerPort) runSequencer(name, sequencerPort, 10_000, send).catch((e: unknown) => log(`the standby sequencer stopped: ${errorText(e)}`));
-  const myIndex = Math.max(0, d.watchers.map((w) => w.toLowerCase()).indexOf(me.evm));
+  const ops = d.operators!;
+  const watcherIndex = d.watchers.map((w) => w.toLowerCase()).indexOf(me.evm);
+  const isWatcher = watcherIndex >= 0;
+  // Watchtowers act in turn: the watchers in order, then the readers.
+  const myIndex = isWatcher ? watcherIndex : d.watchers.length + Math.max(0, (d.readers ?? []).map((r) => r.toLowerCase()).indexOf(me.evm));
   const stagger = (ms: number) => new Promise((r) => setTimeout(r, ms * myIndex));
 
   let state = new RollupState(d.rollup);
   const snapshots = new Map<bigint, RollupState>();
   let next = 0n; // the next batch index to verify
   const unreadable = new Map<bigint, { header: BatchHeader; signer: Address; block: bigint }>();
+  /** Batches found wrong, kept to replay again if one is convicted after it was final. */
+  const wrong = new Map<bigint, { header: BatchHeader; signer: Address; salt: Hex; plaintext: Hex; block: bigint }>();
+  /** A convicted batch whose state lied: nobody honest can follow past it, so payouts stay frozen. */
+  let stuck: bigint | null = null;
   const alarmed = new Set<string>();
   /** Batches whose data a watcher demanded, by their reveal deadline. */
   const demanded = new Map<bigint, bigint>();
@@ -170,10 +179,22 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     },
   });
 
-  const alarm = async (b: bigint, reason: number, why: string) => {
-    const key = `${b}:${reason}`;
+  /**
+   * A watcher's signed alarm. A reader cannot freeze payouts; for unreadable data it signs a demand
+   * instead, which starts the same reveal obligation (SPEC section 12). `round` lets a watcher
+   * renew a freeze on the same batch.
+   */
+  const alarm = async (b: bigint, reason: number, why: string, round = 0n) => {
+    const key = `${b}:${reason}:${round}`;
     if (alarmed.has(key)) return;
     alarmed.add(key);
+    if (!isWatcher) {
+      if (reason !== REASON_DATA_UNAVAILABLE) return log(`batch ${b}: ${why}; a reader cannot freeze payouts`);
+      const data = ((await read(d.rollup, "getBatch", [b])) as { dataHash: Hex }).dataHash;
+      const sig = signText(me.pq, diana.chainId, demandText(d.rollup, me.evm, b, data));
+      const r = await send(() => write(me, d.rollup, "demandReveal", [b, me.evm, bytesToHex(me.pq.publicKey), sig]));
+      return log(`demanded the data of batch ${b} (${why}): block ${r.blockNumber}, tx ${r.transactionHash}`);
+    }
     const r = await send(async () => {
       const seq = (await read(d.rollup, "alarmSeq", [me.evm])) as bigint;
       const sig = signText(me.pq, diana.chainId, alarmText(d.rollup, me.evm, b, reason, seq));
@@ -188,22 +209,26 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     return onChain.dataHash === h.dataHash;
   };
 
-  /** Vouch for a verified batch, once, if it is the next one to be attested and another operator signed it. */
+  /**
+   * Vouch for a verified batch, once, if it is the next one to be attested, another operator signed
+   * it, and this watcher's bond can stand behind it (SPEC section 10).
+   */
   const attest = async (h: BatchHeader, signer: Address) => {
-    if (signer.toLowerCase() === me.evm) return;
+    if (!isWatcher || signer.toLowerCase() === me.evm) return;
+    if (!((await readOps(ops, "bonded", [me.evm])) as boolean)) return log(`not vouching for batch ${h.index}: this watcher's bond is below the minimum`);
     await stagger(STAGGER_MS / 2);
     if (((await read(d.rollup, "attestedCount")) as bigint) !== h.index || !(await stillLive(h))) return;
     const post = stateDigest(headerState(h));
     const sig = signText(me.pq, diana.chainId, attestText(d.rollup, me.evm, h.index, post, h.dataHash));
-    const r = await send(() => write(me, d.rollup, "attest", [h.index, me.evm, bytesToHex(me.pq.publicKey), sig]));
+    const r = await send(() => writeOps(me, ops, "attest", [h.index, me.evm, bytesToHex(me.pq.publicKey), sig]));
     log(`attested batch ${h.index}: block ${r.blockNumber}, tx ${r.transactionHash}`);
   };
 
-  const verify = async (header: BatchHeader, signer: Address, salt: Hex, plaintext: Hex, block: bigint) => {
+  const verify = async (header: BatchHeader, signer: Address, salt: Hex, plaintext: Hex, block: bigint, convicted = false) => {
     const b = header.index;
     const entries = await inboxRange(d.rollup, header.inboxStart, header.inboxEnd);
     await keys.load(senders(plaintext));
-    const v: Verdict = checkBatch({ state, rules: keys.rules(), header, salt, plaintext, inbox: (i) => entries.find((e) => e.index === i) });
+    const v: Verdict = checkBatch({ state, rules: keys.rules(), header, salt, plaintext, inbox: (i) => entries.find((e) => e.index === i), convicted });
     if (v.kind === "ok") {
       state = v.next;
       snapshots.set(b, state.clone());
@@ -217,14 +242,21 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     // When catching up on history, the batch may already be gone; its BatchRejected event follows.
     if (!(await stillLive(header))) return log(`batch ${b} is no longer live; waiting for its rejection`);
     if (v.kind === "unavailable") return alarm(b, REASON_DATA_UNAVAILABLE, v.reason);
+    if (convicted) return;
     log(`batch ${b} is wrong: ${v.reason}`);
-    if (await read(d.rollup, "isFinal", [b])) return alarm(b, REASON_INVARIANT, `final batch is wrong: ${v.reason}`);
+    wrong.set(b, { header, signer, salt, plaintext, block });
+    // A wrong batch that is already final is convicted rather than dropped (SPEC section 11).
+    const final = (await read(d.rollup, "isFinal", [b])) as boolean;
     // Watchers after the first wait their turn, so two do not send the same proof and one revert.
     await stagger(STAGGER_MS / 2);
     if (!(await stillLive(header))) return log(`batch ${b} was rejected on another watcher's proof`);
-    const r = await send(() => challenge(me, d.rollup, b, v));
+    const r = await send(() => challenge(me, d.rollup, b, v)).catch((e: unknown) => {
+      if (final && errorText(e).includes("AlreadyConvicted")) return null;
+      throw e;
+    });
+    if (!r) return log(`batch ${b} was already convicted`);
     const [submitted, caught] = await Promise.all([publicClient.getBlock({ blockNumber: block }), publicClient.getBlock({ blockNumber: r.blockNumber })]);
-    log(`challenged batch ${b}: block ${r.blockNumber}, ${r.blockNumber - block} blocks and ${caught.timestamp - submitted.timestamp} s after it landed, tx ${r.transactionHash}`);
+    log(`${final ? "convicted final" : "challenged"} batch ${b}: block ${r.blockNumber}, ${r.blockNumber - block} blocks and ${caught.timestamp - submitted.timestamp} s after it landed, tx ${r.transactionHash}`);
   };
 
   const onLog = async (ev: Event) => {
@@ -240,6 +272,18 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       for (const k of [...demanded.keys()]) if (k >= b) demanded.delete(k);
       next = b;
       return;
+    }
+    if (ev.eventName === "BatchConvicted") {
+      const b = a.index as bigint;
+      log(`batch ${b} convicted after it was final (reason ${a.reason}): ${formatEther(a.slashed as bigint)} QOR slashed, payouts frozen`);
+      const w = wrong.get(b);
+      if (!w || next !== b) return;
+      await verify(w.header, w.signer, w.salt, w.plaintext, w.block, true);
+      if (next === b) {
+        stuck = b;
+        return log(`cannot follow past batch ${b}: its state lied. Keeping payouts frozen`);
+      }
+      return log(`followed past convicted batch ${b}: only its payout lied, and the watchers veto its claim`);
     }
     if (ev.eventName === "RevealDemanded") {
       demanded.set(a.index as bigint, a.deadline as bigint);
@@ -295,8 +339,17 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       payouts.delete(key);
     }
     await rejectUnrevealed();
+    await keepFrozen();
     await hatch();
     await payQueue();
+  };
+
+  /** While stuck behind a convicted state lie, renew the freeze before it runs out. */
+  const keepFrozen = async () => {
+    if (stuck === null || !isWatcher) return;
+    const [until, count] = (await Promise.all([read(d.rollup, "frozenUntil"), read(d.rollup, "freezeCount")])) as [bigint, bigint];
+    if (until > BigInt(Math.floor(Date.now() / 1000)) + 900n) return;
+    await alarm(stuck, REASON_INVARIANT, `cannot follow past convicted batch ${stuck}`, count);
   };
 
   /** A batch whose demanded data was not revealed in time is rejected, and its signer's bond slashed. Anyone may do it. */

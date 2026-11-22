@@ -198,6 +198,24 @@ describe("batches", () => {
     expect(v.kind === "challengeTransition" && v.reason).toBe("transition 4: wrong state, payout or blind");
   });
 
+  it("follows past a convicted batch whose payout lied, but never past one whose state lied", () => {
+    const { state, draft, header } = honest();
+    const payout = draft.steps.map((s) => ({ ...s }));
+    payout[4] = { ...payout[4]!, payTo: bob };
+    const p = recommit(payout, header);
+    const adopted = checkBatch({ state, rules, header: p.header, salt, plaintext: p.plaintext, inbox: entry, convicted: true });
+    expect(adopted.kind).toBe("ok");
+    if (adopted.kind !== "ok") return;
+    expect(adopted.next.digest()).toBe(stateDigest(header));
+    expect(adopted.payouts.map((x) => x.opening.index)).toEqual([2]);
+
+    const minted = draft.steps.map((s) => ({ ...s }));
+    minted[4] = { ...minted[4]!, post: { ...minted[4]!.post, accountsRoot: keccak256(stringToHex("minted")) } };
+    const m = recommit(minted, header);
+    const refused = checkBatch({ state, rules, header: m.header, salt, plaintext: m.plaintext, inbox: entry, convicted: true });
+    expect(refused.kind).toBe("challengeTransition");
+  });
+
   it("finds a signature over a different amount", () => {
     const { state, draft, header } = honest();
     const steps = draft.steps.slice(0, 4).map((s) => ({ ...s }));
