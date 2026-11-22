@@ -356,9 +356,6 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
 
   /** Claims final payouts, pays the queue, and runs the escape hatch. Everything here is open to anyone. */
   const keeper = async () => {
-    // Claims and payments are open to all; watchtowers after the first wait their turn, so the
-    // first one's transaction lands and the others' simulations see it and send nothing.
-    await stagger(STAGGER_MS / 2);
     for (const [key, p] of payouts) {
       if (!((await read(d.rollup, "isFinal", [p.batch])) as boolean)) continue;
       // Only a batch a second bonded operator vouched for pays out, until the hatch opens (SPEC section 13).
@@ -511,8 +508,20 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   };
   log(`watching ${d.rollup} from block ${fromBlock}, serving on :${port}`);
   setInterval(tick, intervalMs);
-  const runKeeper = () => keeper().catch((e: unknown) => log(`keeper failed: ${errorText(e)}`));
-  setTimeout(() => setInterval(runKeeper, KEEPER_EVERY_MS), myIndex * STAGGER_MS);
+  // Claims and payments are open to all, so each watchtower keeps its own slot of every minute of
+  // the clock: the first one's transactions land before the next one simulates, and nothing it
+  // finds done is sent again. Slots follow the wall clock, not start times, so they hold when
+  // processes start together or are paused (EVIDENCE row 99).
+  const slots = d.watchers.length + (d.readers ?? []).length;
+  const untilMySlot = () => {
+    const offset = Math.floor((myIndex * KEEPER_EVERY_MS) / slots);
+    return (offset - (Date.now() % KEEPER_EVERY_MS) + KEEPER_EVERY_MS) % KEEPER_EVERY_MS;
+  };
+  const runKeeper = async () => {
+    await keeper().catch((e: unknown) => log(`keeper failed: ${errorText(e)}`));
+    setTimeout(runKeeper, untilMySlot() || KEEPER_EVERY_MS);
+  };
+  setTimeout(runKeeper, untilMySlot());
   await tick();
 }
 
