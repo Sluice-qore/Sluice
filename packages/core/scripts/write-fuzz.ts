@@ -303,7 +303,7 @@ for (let n = 0; n < scenarios; n++) {
     const built = rebuild(header.prevState, lie.steps, salt, index, inboxStart, inboxEnd, time);
     const verdict = checkBatch({ state: before, rules, header: built.header, salt, plaintext: built.plaintext, inbox: inboxOf });
     if (verdict.kind !== "challengeTransition") throw new Error(`scenario ${n}, ${lie.name}: the library answers ${verdict.kind}`);
-    const invalid = !verdict.reason.endsWith("wrong state, payout or blind");
+    const invalid = !/: wrong (state or blind|payout)$/.test(verdict.reason);
     cases.push({
       call: call(inbox, built.header, verdict),
       expect: invalid ? INVALID : ANY_FRAUD,

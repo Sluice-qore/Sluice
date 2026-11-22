@@ -15,7 +15,8 @@
       <p class="sub">
         Batches need the sequencer's ML-DSA-87 signature and books that balance, and anyone can prove a batch wrong. A
         batch a watcher vouches for is final after <span id="fast">its challenge window</span>; one nobody vouches for
-        waits <span id="slow">longer</span>. Exits leave through a budget a watcher can freeze. Each account can set a
+        waits <span id="slow">longer</span>, and pays out only once a second bonded operator vouches for it. Exits leave
+        through a budget a watcher can freeze, and a batch proven wrong after it is final is repaired. Each account can set a
         spending cap and a guardian who can freeze it. Deposits name their recipient only to the operators and the readers. A payment
         comes with the sequencer's promise to include it, backed by its bond. If the sequencer ignores you, force any
         transaction on chain; if it stops, a bonded watcher takes its place, and if every operator stops, anyone can
@@ -33,7 +34,7 @@
 
       <section>
         <h2>What happened</h2>
-        <p class="note" id="timeline-note">Every event the contract, its operators contract and its promise court have emitted, newest first.</p>
+        <p class="note" id="timeline-note">Every event the contract, its operators contract, its promise court and its hatch have emitted, newest first.</p>
         <div id="timeline"><p>Reading events…</p></div>
       </section>
 

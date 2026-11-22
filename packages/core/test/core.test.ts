@@ -186,7 +186,7 @@ describe("batches", () => {
     steps[4] = { ...steps[4]!, post: { ...steps[4]!.post, accountsRoot: keccak256(stringToHex("minted")) } };
     const c = recommit(steps, header);
     const v = check(state, c.header, c.plaintext);
-    expect(v.kind === "challengeTransition" && v.reason).toBe("transition 4: wrong state, payout or blind");
+    expect(v.kind === "challengeTransition" && v.reason).toBe("transition 4: wrong state or blind");
   });
 
   it("finds a payout sent somewhere else", () => {
@@ -195,25 +195,33 @@ describe("batches", () => {
     steps[4] = { ...steps[4]!, payTo: bob };
     const c = recommit(steps, header);
     const v = check(state, c.header, c.plaintext);
-    expect(v.kind === "challengeTransition" && v.reason).toBe("transition 4: wrong state, payout or blind");
+    expect(v.kind === "challengeTransition" && v.reason).toBe("transition 4: wrong payout");
+    expect(v.kind === "challengeTransition" && v.payoutOnly).toBe(true);
   });
 
-  it("follows past a convicted batch whose payout lied, but never past one whose state lied", () => {
+  it("follows past a batch once each lying payout in it is convicted, but never past a state lie", () => {
     const { state, draft, header } = honest();
     const payout = draft.steps.map((s) => ({ ...s }));
+    payout[2] = { ...payout[2]!, payTo: carol };
     payout[4] = { ...payout[4]!, payTo: bob };
     const p = recommit(payout, header);
-    const adopted = checkBatch({ state, rules, header: p.header, salt, plaintext: p.plaintext, inbox: entry, convicted: true });
+    const at = (convicted: number[]) =>
+      checkBatch({ state, rules, header: p.header, salt, plaintext: p.plaintext, inbox: entry, convicted: (i) => convicted.includes(i) });
+    const first = at([]);
+    expect(first.kind === "challengeTransition" && first.opening.index).toBe(2);
+    const second = at([2]);
+    expect(second.kind === "challengeTransition" && second.payoutOnly && second.opening.index).toBe(4);
+    const adopted = at([2, 4]);
     expect(adopted.kind).toBe("ok");
     if (adopted.kind !== "ok") return;
     expect(adopted.next.digest()).toBe(stateDigest(header));
-    expect(adopted.payouts.map((x) => x.opening.index)).toEqual([2]);
+    expect(adopted.payouts).toEqual([]);
 
     const minted = draft.steps.map((s) => ({ ...s }));
     minted[4] = { ...minted[4]!, post: { ...minted[4]!.post, accountsRoot: keccak256(stringToHex("minted")) } };
     const m = recommit(minted, header);
-    const refused = checkBatch({ state, rules, header: m.header, salt, plaintext: m.plaintext, inbox: entry, convicted: true });
-    expect(refused.kind).toBe("challengeTransition");
+    const refused = checkBatch({ state, rules, header: m.header, salt, plaintext: m.plaintext, inbox: entry, convicted: () => true });
+    expect(refused.kind === "challengeTransition" && !refused.payoutOnly).toBe(true);
   });
 
   it("finds a signature over a different amount", () => {
@@ -237,7 +245,7 @@ describe("batches", () => {
     const ignored = [real.steps[0]!, real.steps[1]!, { ...f, post: f.pre, payTo: ZERO, payAmount: 0n }];
     const c = recommit(ignored, finishHeader(real, "0xdeadbeef"));
     const v = check(state, c.header, c.plaintext);
-    expect(v.kind === "challengeTransition" && v.reason).toBe("transition 2: wrong state, payout or blind");
+    expect(v.kind === "challengeTransition" && v.reason).toBe("transition 2: wrong state or blind");
   });
 
   it("finds a user transaction where an inbox entry must be", () => {
@@ -300,7 +308,7 @@ describe("blinded leaves", () => {
     stray[3] = { ...stray[3]!, blind: keccak256(stringToHex("stray")) };
     c = recommit(stray, header);
     const v = check(state, c.header, c.plaintext);
-    expect(v.kind === "challengeTransition" && v.reason).toBe("transition 3: wrong state, payout or blind");
+    expect(v.kind === "challengeTransition" && v.reason).toBe("transition 3: wrong state or blind");
   });
 });
 

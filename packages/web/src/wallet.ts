@@ -6,6 +6,7 @@ import type { EIP1193Provider } from "viem";
 import {
   commitment,
   exitGovernorAbi,
+  hatchAbi,
   readReceipt,
   exitText,
   guardText,
@@ -22,7 +23,7 @@ import {
   ZERO_ADDRESS,
 } from "@exitgov/core";
 import type { AccountProof, Address, GuardKind, Hex } from "@exitgov/core";
-import { api, chain, client, config, deploymentName, ops, rollup, sequencerApi } from "./config.js";
+import { api, chain, client, config, deploymentName, hatch, ops, rollup, sequencerApi } from "./config.js";
 import { syncEvents } from "./events.js";
 import { esc, qor, short, utc, who } from "./format.js";
 import { checkAccount, checkPayment } from "./receipt.js";
@@ -265,7 +266,7 @@ export async function refresh(el: HTMLElement) {
     lines.push("<li>No watchtower is answering this page, so your payouts and the accounts you guard cannot be listed.</li>");
   }
   if (verified) await saveLatestProof(verified.url, tokens.get(verified.url)!, a);
-  const [hatchOpen, batchCount, exited] = await Promise.all([rollup.read.hatchOpen(), rollup.read.batchCount(), rollup.read.hatchExited([a])]);
+  const [hatchOpen, batchCount, exited] = await Promise.all([rollup.read.hatchOpen(), hatch.read.batches(), hatch.read.exited([a])]);
   if (hatchOpen && !exited) {
     const saved = savedProof(a);
     const last = (batchCount - 1n).toString();
@@ -342,7 +343,7 @@ async function hatchExit(proof: AccountProof, out: HTMLElement) {
   if (!provider) throw new Error("No EVM wallet found in this browser. A hatch exit is an EVM transaction, so it needs one, from any account.");
   const wallet = createWalletClient({ chain, transport: custom(provider) });
   const [from] = await wallet.requestAddresses();
-  const hash = await wallet.writeContract({ account: from!, address: config.rollup, abi: exitGovernorAbi, functionName: "hatchExit", args: [proof] });
+  const hash = await wallet.writeContract({ account: from!, address: config.hatch, abi: hatchAbi, functionName: "hatchExit", args: [proof] });
   out.innerHTML = `<p>Hatch exit sent: <code>${esc(hash)}</code>. Waiting for its block…</p>`;
   const r = await client.waitForTransactionReceipt({ hash });
   if (r.status !== "success") throw new Error(`The hatch exit reverted: ${hash}`);
@@ -488,6 +489,10 @@ export async function deposit(amountQor: string, recipientRaw: string, out: HTML
   const provider = window.ethereum;
   if (!provider) throw new Error("No EVM wallet found in this browser. A deposit is an EVM transaction, so it needs one that holds this account, such as MetaMask.");
   const value = amountOf(amountQor, await rollup.read.minDeposit());
+  const room = await ops.read.depositRoom();
+  if (value > room) {
+    throw new Error(`The rollup takes ${qor(room)} more for now: deposits stop where the operators' bonds stop covering the escrow, until they bond more.`);
+  }
   const salt = bytesToHex(crypto.getRandomValues(new Uint8Array(32)));
   const opening = encodeAbiParameters([{ type: "address" }, { type: "bytes32" }], [recipient, salt]);
   const sealed = bytesToHex(

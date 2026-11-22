@@ -65,6 +65,8 @@ export type Verdict =
       second: AccountProof;
       pubkey: Hex;
       reason: string;
+      /** Only the payout is wrong: the state is honest, so a late proof repairs it and the batch stays. */
+      payoutOnly?: boolean;
     };
 
 export function decodePlaintext(plaintext: Hex): PlainEntry[] | null {
@@ -128,9 +130,10 @@ const sameBlind = (step: Step, e: PlainEntry) => (step.created ? BigInt(e.blind)
  * Re-checks a batch against the trusted state at its prevState and returns the cheapest
  * provable fault, or the state after the batch with the payouts it records.
  *
- * `convicted`: the batch was already proven wrong after it was final, and stays (SPEC section 11).
- * If only its payouts lied, its state is honest and is accepted, so the rollup can be followed
- * past it; the payouts that lied are left out, since the watchers veto their claims.
+ * `convicted(i)`: transition i's payout was proven a lie after the batch was final (SPEC section
+ * 11). Its state is honest, so the batch stays and is followed; the contract voided the lie and
+ * queued the right payout, so the lie is left out of the payouts here. A payout lie not yet
+ * convicted is returned as a fault with `payoutOnly` set, so each one can be convicted in turn.
  */
 export function checkBatch(args: {
   state: RollupState;
@@ -139,7 +142,7 @@ export function checkBatch(args: {
   salt: Hex;
   plaintext: Hex;
   inbox(index: bigint): InboxEntry | undefined;
-  convicted?: boolean;
+  convicted?: (i: number) => boolean;
 }): Verdict {
   const { header, rules, salt, plaintext } = args;
   if (plaintextHash(salt, plaintext) !== header.plaintextHash) {
@@ -226,9 +229,12 @@ export function checkBatch(args: {
       }
       step = state.applyUser(tx, header.time, e.blind, rules);
     }
+    if (!sameState(step.post, e) || !sameBlind(step, e)) {
+      return fault("wrong state or blind", step.first, step.second ?? unused, pubkey);
+    }
     const paysRight = samePayout(step, e);
-    if (!sameState(step.post, e) || !sameBlind(step, e) || (!paysRight && !args.convicted)) {
-      return fault("wrong state, payout or blind", step.first, step.second ?? unused, pubkey);
+    if (!paysRight && !args.convicted?.(i)) {
+      return { ...(fault("wrong payout", step.first, step.second ?? unused, pubkey) as Extract<Verdict, { kind: "challengeTransition" }>), payoutOnly: true };
     }
     if (step.payAmount > 0n && paysRight) payouts.push({ opening: opening(i), from: payerOf(step) });
   }

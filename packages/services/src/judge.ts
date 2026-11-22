@@ -1,12 +1,12 @@
 // One command for a reviewer, with no keys: runs the test suites, then reads the live chain to check
-// the version 5 deployments, the receipts in evidence/, and every transaction EVIDENCE.md cites.
+// the version 6 and version 5 deployments, the receipts in evidence/, and every transaction EVIDENCE.md cites.
 // Ends in PASS or FAIL. Usage: pnpm judge [--no-tests]
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseEventLogs } from "viem";
 import type { Hex } from "viem";
-import { exitGovernorAbi, getLogsChunked, operatorsAbi, readReceipt, verifyReceipt } from "@exitgov/core";
+import { exitGovernorAbi, getLogsChunked, hatchAbi, operatorsAbi, readReceipt, verifyReceipt } from "@exitgov/core";
 import type { Address } from "@exitgov/core";
 import { publicClient } from "./chain.js";
 import { diana, ROOT } from "./config.js";
@@ -56,6 +56,13 @@ async function deployment(name: string) {
   check("its promise court is the one recorded", court.toLowerCase() === d.promiseCourt?.toLowerCase(), court);
   const ops = await read<Address>(d.rollup, "operators");
   check("its operators contract is the one recorded", ops.toLowerCase() === d.operators?.toLowerCase(), ops);
+  if (d.hatch) {
+    const [hatch, governor] = await Promise.all([
+      read<Address>(d.rollup, "hatch"),
+      publicClient.readContract({ address: d.hatch, abi: hatchAbi, functionName: "governor" }),
+    ]);
+    check("its hatch is the one recorded, and names this governor", hatch.toLowerCase() === d.hatch && governor.toLowerCase() === d.rollup, hatch);
+  }
 
   const accounts = [d.sequencer, ...d.watchers, ...(d.readers ?? [])];
   const bound = await Promise.all(accounts.map((a) => read<Hex>(d.rollup, "keyHash", [a])));
@@ -92,8 +99,25 @@ async function deployment(name: string) {
   return d;
 }
 
+/** What version 6 adds (SPEC sections 11, 13, 15): lies that went final, and the repairs. */
+async function afterTheLie(d: Deployment) {
+  section("What the version 6 drill deployment's history shows");
+  const head = await publicClient.getBlockNumber({ cacheTime: 0 });
+  const [rollupLogs, hatchLogs] = await Promise.all([
+    getLogsChunked(publicClient, d.rollup, BigInt(d.deployBlock), head),
+    getLogsChunked(publicClient, d.hatch!, BigInt(d.deployBlock), head),
+  ]);
+  const events = parseEventLogs({ abi: exitGovernorAbi, logs: rollupLogs });
+  const convictions = events.filter((e) => e.eventName === "BatchConvicted");
+  check("a final payout lie was convicted, and the right payout queued in its place", events.some((e) => e.eventName === "PayoutCorrected"));
+  check(
+    "a final state lie was convicted, and the rollup closed at the batch before it",
+    convictions.some((e) => e.args.reason !== 9) && parseEventLogs({ abi: hatchAbi, logs: hatchLogs }).some((e) => e.eventName === "HatchOpened"),
+  );
+}
+
 async function drillHistory(d: Deployment) {
-  section("What the drill deployment's history shows");
+  section("What the version 5 drill deployment's history shows");
   const head = await publicClient.getBlockNumber({ cacheTime: 0 });
   const [rollupLogs, opsLogs] = await Promise.all([
     getLogsChunked(publicClient, d.rollup, BigInt(d.deployBlock), head),
@@ -185,10 +209,13 @@ async function evidence() {
 }
 
 if (!process.argv.includes("--no-tests")) tests();
-const main = await deployment("diana-v5");
-const drill = await deployment("diana-v5-drill");
-await drillHistory(drill);
-await receipts([main, drill]);
+const main = await deployment("diana-v6");
+const drill = await deployment("diana-v6-drill");
+const v5 = await deployment("diana-v5");
+const v5drill = await deployment("diana-v5-drill");
+await afterTheLie(drill);
+await drillHistory(v5drill);
+await receipts([main, drill, v5, v5drill]);
 await evidence();
 
 const failed = results.filter((r) => !r.ok);

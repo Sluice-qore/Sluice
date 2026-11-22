@@ -1,3 +1,4 @@
+import { maxUint256 } from "viem";
 import type { Hex } from "@exitgov/core";
 import { api, client, config, ops, rollup } from "./config.js";
 import { esc, plural, qor, utc, who } from "./format.js";
@@ -49,7 +50,13 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
   const [available, capacity, refillPerHour] = budget;
   const head = batchCount > 0n ? await rollup.read.getBatch([batchCount - 1n]) : null;
   const [supply, exited] = [head?.supply ?? 0n, head?.exited ?? 0n];
-  const [bonds, minBond, hatchPool] = await Promise.all([Promise.all(config.operators.map((o) => ops.read.bondOf([o]))), ops.read.minBond(), ops.read.hatchPool()]);
+  const [bonds, minBond, hatchPool, room, reserve] = await Promise.all([
+    Promise.all(config.operators.map((o) => ops.read.bondOf([o]))),
+    ops.read.minBond(),
+    ops.read.hatchPool(),
+    ops.read.depositRoom(),
+    rollup.read.reserve(),
+  ]);
   const activeOperator = active.toLowerCase();
   const operatorList = config.operators
     .map((o, i) => `${o === activeOperator ? "<b>" : ""}${esc(who(o))}${o === activeOperator ? " (active)</b>" : ""} ${qor(bonds[i]!)}`)
@@ -78,7 +85,7 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
   const pct = capacity === 0n ? 0 : Number((available * 1000n) / capacity) / 10;
   el.innerHTML = `
     <div class="stats">
-      <div class="stat"><span>Escrow</span><b>${qor(escrow)}</b><small>QOR the bridge holds for the rollup</small></div>
+      <div class="stat"><span>Escrow</span><b>${qor(escrow)}</b><small>QOR the bridge holds for the rollup${hatchOpen ? "" : room === maxUint256 ? "" : `; it takes ${qor(room)} more before the operators must bond more`}</small></div>
       <div class="stat"><span>Books</span><b>${qor(supply)}</b><small>in accounts, plus ${qor(exited)} sent out, equals the ${qor(supply + exited)} deposited. The contract refuses a batch whose books do not balance</small></div>
       <div class="stat"><span>Can leave right now</span><b>${qor(available)}</b>
         <div class="bar"><i style="width:${pct}%"></i></div>
@@ -89,7 +96,7 @@ export async function renderBoard(el: HTMLElement): Promise<BoardState> {
     <ul class="facts">
       <li>${batchCount} live batches, ${attested} vouched for; latest final: ${latestFinal >= 0n ? `batch ${latestFinal}` : "none yet"}${note ? `; ${esc(note)}` : ""}</li>
       <li>Inbox: ${inboxEnd} of ${inboxLength} deposits and forced exits taken into batches${waiting > 0n ? `, ${waiting} waiting` : ""}. ${inboxNote}</li>
-      <li>${claimCount} payouts claimed, ${queueHead} fully paid.</li>
+      <li>${claimCount} payouts claimed, ${queueHead} paid or voided. An exit is paid only from a batch a second bonded operator vouched for${reserve > 0n ? `; ${qor(reserve)} of slashed bonds is held in reserve to repair what a convicted batch did` : ""}.</li>
       <li>Sequencer: ${esc(who(activeOperator))}${era > 0n ? `, after ${plural(era, "takeover")}` : ""}. Operators and their bonds: ${operatorList}; each needs ${qor(minBond)} to sequence or vouch, a minimum that grows with the escrow. A bond is lost to a fraud proof against a batch its operator signed or vouched for, even after the batch is final, and pays the promises that operator breaks${hatchPool > 0n ? `. The last sequencer's ${qor(hatchPool)} pays whoever queues the hatch exits` : ""}</li>
       <li>Readers: ${config.readers.map((r) => esc(who(r))).join(", ")}. They read every batch and can demand the data of one they cannot open; they cannot freeze, vouch or move funds</li>
       <li>block ${block.number}, read just now from <code>${esc(config.evmRpc)}</code></li>

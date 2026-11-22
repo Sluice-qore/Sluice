@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { open, seal } from "@qorechain/qoreseal";
 import { qoreAddresses } from "@qorechain/sdk";
-import { bytesToHex, concat, decodeAbiParameters, encodeAbiParameters, hexToBytes, keccak256, parseEventLogs, toHex } from "viem";
+import { bytesToHex, concat, decodeAbiParameters, encodeAbiParameters, hexToBytes, keccak256, maxUint256, parseEventLogs, toHex } from "viem";
 import type { Hex } from "viem";
 import { checkBatch, commitment, decodePlaintext, exitGovernorAbi, isUserKind, RollupState, submittedBatches } from "@exitgov/core";
 import type { Address, BatchHeader, InboxEntry, Rules } from "@exitgov/core";
@@ -116,6 +116,12 @@ export async function sealedOpenings(rollup: Address, fromBlock: bigint, toBlock
   const logs = await getLogs(rollup, fromBlock, toBlock ?? (await publicClient.getBlockNumber({ cacheTime: 0 })));
   const events = parseEventLogs({ abi: exitGovernorAbi, logs, eventName: "DepositQueued" });
   return new Map(events.map((e) => [e.args.inboxIndex, e.args.sealedOpening]));
+}
+
+/** The transitions of batch b whose payout a late proof convicted (SPEC section 11). */
+export async function convictedPayouts(rollup: Address, b: bigint, txCount: number): Promise<Set<number>> {
+  const claims = (await Promise.all(Array.from({ length: txCount }, (_, i) => read(rollup, "payoutClaim", [(b << 32n) | BigInt(i)])))) as bigint[];
+  return new Set(claims.flatMap((c, i) => (c === maxUint256 ? [i] : [])));
 }
 
 export async function inboxRange(rollup: Address, start: bigint, end: bigint): Promise<InboxEntry[]> {
@@ -239,7 +245,7 @@ export class Ledger {
       }
       const entries = await inboxRange(this.d.rollup, live.header.inboxStart, live.header.inboxEnd);
       await this.keys.load(senders(b.plaintext));
-      const check = (convicted: boolean) =>
+      const check = (convicted?: (x: number) => boolean) =>
         checkBatch({
           state: this.state,
           rules: this.keys.rules(),
@@ -249,10 +255,13 @@ export class Ledger {
           inbox: (x) => entries.find((e) => e.index === x),
           convicted,
         });
-      let v = check(false);
-      // A wrong batch that is final stays, convicted (SPEC section 11); if only a payout lied, its
-      // state is honest and the rollup carries on from it.
-      if (v.kind !== "ok" && ((await read(this.d.rollup, "isFinal", [i])) as boolean)) v = check(true);
+      let v = check();
+      // A payout that lied in a final batch is repaired on chain and the batch stays (SPEC section
+      // 11): once each such payout is convicted, the rollup carries on from its honest state.
+      if (v.kind === "challengeTransition" && v.payoutOnly) {
+        const convicted = await convictedPayouts(this.d.rollup, i, live.header.txCount);
+        v = check((x) => convicted.has(x));
+      }
       if (v.kind !== "ok") throw new Error(`batch ${i} does not replay (${v.kind}); waiting for a watcher to prove it wrong`);
       this.append(b, v.next);
     }

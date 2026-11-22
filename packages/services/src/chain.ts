@@ -1,10 +1,10 @@
-import { createPublicClient, createWalletClient, defineChain, http } from "viem";
+import { createPublicClient, createWalletClient, defineChain, getContractAddress, http } from "viem";
 import type { Abi, ContractConstructorArgs, ContractFunctionArgs, ContractFunctionName, Hash, TransactionReceipt } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { classifyEvmWindowRejection } from "@qorechain/sdk";
-import { adjudicatorAbi, exitGovernorAbi, getLogsChunked, operatorsAbi, promiseCourtAbi } from "@exitgov/core";
+import { adjudicatorAbi, exitGovernorAbi, getLogsChunked, hatchAbi, operatorsAbi, promiseCourtAbi } from "@exitgov/core";
 import type { Address } from "@exitgov/core";
-import { adjudicatorBytecode, exitGovernorBytecode } from "./artifact.js";
+import { adjudicatorBytecode, exitGovernorBytecode, hatchBytecode } from "./artifact.js";
 import { diana } from "./config.js";
 import type { Actor } from "./keys.js";
 
@@ -106,21 +106,50 @@ export async function deployAdjudicator(actor: Actor) {
 
 export type GovernorConfig = ContractConstructorArgs<typeof exitGovernorAbi>[0];
 
-/** Deploying the governor and the promise court it creates takes over the RPC's 5M estimate cap, so the limit is set here. The chain charges at least half of any limit (EVIDENCE row 32). */
-export async function deployGovernor(actor: Actor, config: GovernorConfig, bond: bigint) {
+/**
+ * Deploys the hatch, then the governor it names (SPEC section 15). The hatch is given the address
+ * the governor will have, from the deployer's nonce, and the governor's constructor refuses any
+ * other hatch, so this account must send nothing else in between: stop its services first.
+ */
+export async function deployGovernor(actor: Actor, config: Omit<GovernorConfig, "hatch">, hatchDelay: bigint, bond: bigint) {
   const gasPrice = await publicClient.getGasPrice();
-  return deployed(
+  const nonce = await publicClient.getTransactionCount({ address: actor.evm, blockTag: "pending" });
+  const governorAt = getContractAddress({ from: actor.evm, nonce: BigInt(nonce + 1) }).toLowerCase() as Address;
+  const hatch = await deployed(
+    await walletFor(actor).deployContract({ abi: hatchAbi, bytecode: hatchBytecode, args: [governorAt, hatchDelay, config.adjudicator], nonce, gasPrice }),
+  );
+  const governor = await deployed(
     await walletFor(actor).deployContract({
       abi: exitGovernorAbi,
       bytecode: exitGovernorBytecode,
-      args: [config],
+      args: [{ ...config, hatch: hatch.address }],
       value: bond,
-      // 9.08M gas on diana: the governor creates its Operators and PromiseCourt contracts (EVIDENCE
-      // row 84). The RPC estimates no more than 5M, so the limit is set by hand.
+      nonce: nonce + 1,
+      // 9.08M gas on diana in version 5: the governor creates its Operators and PromiseCourt
+      // contracts (EVIDENCE row 84). The RPC estimates no more than 5M, so the limit is set by hand.
       gas: 11_500_000n,
       gasPrice,
     }),
   );
+  if (governor.address !== governorAt) throw new Error(`the governor landed at ${governor.address}, not ${governorAt}`);
+  return { hatch, governor };
+}
+
+export function writeHatch<F extends ContractFunctionName<typeof hatchAbi, "nonpayable">>(
+  actor: Actor,
+  hatch: Address,
+  functionName: F,
+  args: ContractFunctionArgs<typeof hatchAbi, "nonpayable", F>,
+): Promise<TransactionReceipt> {
+  return send(actor, hatch, hatchAbi as Abi, functionName, args as readonly unknown[]);
+}
+
+export function readHatch<F extends ContractFunctionName<typeof hatchAbi, "view" | "pure">>(
+  hatch: Address,
+  functionName: F,
+  args?: ContractFunctionArgs<typeof hatchAbi, "view" | "pure", F>,
+) {
+  return publicClient.readContract({ address: hatch, abi: hatchAbi, functionName, args } as never);
 }
 
 export function read<F extends ContractFunctionName<typeof exitGovernorAbi, "view" | "pure">>(

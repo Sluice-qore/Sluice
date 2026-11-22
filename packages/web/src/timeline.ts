@@ -3,6 +3,7 @@ import { blockTime, syncEvents } from "./events.js";
 import type { ContractEvent } from "./events.js";
 import { ALARM, ago, esc, FRAUD, plural, qor, utc, who } from "./format.js";
 
+const WRONG_PAYOUT = 9;
 const KIND_NAMES: Record<number, string> = { 2: "transfer", 3: "exit", 5: "policy change", 6: "freeze", 7: "unfreeze", 8: "cancellation" };
 
 function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: string; tone?: string } | null {
@@ -30,10 +31,19 @@ function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: 
     case "Slashed":
       return { tone: "bad", text: `${esc(who(ev.args.operator))}'s bond of ${qor(ev.args.amount)} slashed, for a batch it signed or vouched for` };
     case "BatchConvicted":
-      return {
-        tone: "bad",
-        text: `Batch ${ev.args.index}, already final, proven wrong after all: ${FRAUD[ev.args.reason] ?? `reason ${ev.args.reason}`}. It stays, since later batches build on it, but ${qor(ev.args.slashed)} of bonds is slashed and payouts freeze so the watchers can veto what it queued`,
-      };
+      return ev.args.reason === WRONG_PAYOUT
+        ? {
+            tone: "bad",
+            text: `A payout in batch ${ev.args.index}, already final, proven a lie. ${qor(ev.args.slashed)} of bonds slashed. The batch's state is honest, so it stays; the lie can never be claimed, and the payout it should have made is queued instead`,
+          }
+        : {
+            tone: "bad",
+            text: `Batch ${ev.args.index}, already final, proven wrong: ${FRAUD[ev.args.reason] ?? `reason ${ev.args.reason}`}. ${qor(ev.args.slashed)} of bonds slashed. Nobody can build on a state that lied, so it and every later batch are dropped and the rollup closes at batch ${ev.args.index - 1n}`,
+          };
+    case "PayoutCorrected":
+      return { tone: "ok", text: `Payout ${ev.args.claimId} queued in place of the lie at transition ${ev.args.position} of batch ${ev.args.batchIndex}, to the destination the exit named` };
+    case "ClaimVoided":
+      return { tone: "warn", text: `Payout ${ev.args.claimId} voided: a conviction undid what it would have paid (${qor(ev.args.dropped)} not paid)` };
     case "DataDemanded":
       return { tone: "warn", text: `${esc(who(ev.args.reader))} could not open batch ${ev.args.index} and signed a demand for its data` };
     case "HatchPoolFunded":
@@ -77,7 +87,7 @@ function describe(ev: ContractEvent, submittedAt: Map<bigint, bigint>): { text: 
     case "OwedWithdrawn":
       return { tone: "ok", text: `${esc(who(ev.args.account))} withdrew ${qor(ev.args.amount)} owed to it` };
     case "HatchOpened":
-      return { tone: "bad", text: `Escape hatch opened: an inbox entry waited too long. The rollup is closed at batch ${ev.args.batches - 1n}, and every balance can now leave` };
+      return { tone: "bad", text: `Escape hatch opened. The rollup is closed at batch ${ev.args.batches - 1n}, and every balance there can now leave` };
     case "HatchExitQueued":
       return { tone: "ok", text: `Hatch exit queued for ${esc(who(ev.args.account))} as payout ${ev.args.claimId}` };
     case "DepositRefunded":

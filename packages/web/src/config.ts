@@ -1,5 +1,5 @@
 import { createPublicClient, defineChain, getContract, http } from "viem";
-import { exitGovernorAbi, operatorsAbi, promiseCourtAbi } from "@exitgov/core";
+import { exitGovernorAbi, hatchAbi, operatorsAbi, promiseCourtAbi } from "@exitgov/core";
 import type { Address, Hex } from "@exitgov/core";
 
 interface Deployment {
@@ -11,13 +11,14 @@ interface Deployment {
   readers: string[];
   promiseCourt: string;
   operators: string;
+  hatch: string;
   kemKeys: Hex[];
 }
 
 const records = import.meta.glob<Deployment>("../../../deployments/diana-*.json", { eager: true, import: "default" });
 const byName = Object.fromEntries(
   Object.entries(records)
-    .filter(([, d]) => d.version === 5)
+    .filter(([, d]) => d.version === 6)
     .map(([path, d]) => [path.split("/").pop()!.replace(".json", ""), d]),
 );
 
@@ -25,12 +26,12 @@ const byName = Object.fromEntries(
  * Where each deployment's services run by default: the first sequencer on the base port, the
  * watchtowers one and two above it, and the watchers' standby sequencers three and four above.
  */
-const ports: Record<string, number> = { "diana-v5": 8787, "diana-v5-drill": 8797 };
+const ports: Record<string, number> = { "diana-v6": 8787, "diana-v6-drill": 8797 };
 
 const params = new URLSearchParams(location.search);
-export const deploymentName = params.get("deployment") ?? (byName["diana-v5"] ? "diana-v5" : "diana-v5-drill");
+export const deploymentName = params.get("deployment") ?? (byName["diana-v6"] ? "diana-v6" : "diana-v6-drill");
 const deployment = byName[deploymentName];
-if (!deployment) throw new Error(`no version 5 deployment named ${deploymentName}`);
+if (!deployment) throw new Error(`no version 6 deployment named ${deploymentName}`);
 const port = ports[deploymentName] ?? 8787;
 const watchers = deployment.watchers.map((w) => w.toLowerCase() as Address);
 
@@ -52,6 +53,7 @@ export const config = {
   rollup: deployment.rollup as Address,
   promiseCourt: deployment.promiseCourt.toLowerCase() as Address,
   operatorsContract: deployment.operators.toLowerCase() as Address,
+  hatch: deployment.hatch.toLowerCase() as Address,
   deployBlock: BigInt(deployment.deployBlock),
   /** The first sequencer; the active one is whichever operator the contract names now. */
   sequencer: deployment.sequencer.toLowerCase() as Address,
@@ -79,6 +81,7 @@ export const client = createPublicClient({ chain, transport: http(config.evmRpc)
 export const rollup = getContract({ address: config.rollup, abi: exitGovernorAbi, client });
 export const court = getContract({ address: config.promiseCourt, abi: promiseCourtAbi, client });
 export const ops = getContract({ address: config.operatorsContract, abi: operatorsAbi, client });
+export const hatch = getContract({ address: config.hatch, abi: hatchAbi, client });
 
 /** The API of the operator the contract names as the sequencer now. */
 export async function sequencerApi(): Promise<string> {

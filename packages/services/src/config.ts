@@ -7,11 +7,11 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 export const KEYS_DIR = resolve(ROOT, ".keys");
 
 /**
- * Which deployment the commands act on: a file in deployments/. "diana-v5" is the main version 5
- * deployment and "diana-v5-drill" its short-fused twin; "diana-v4" and "diana-v4-drill" are
- * version 4, and so on back to "diana", version 1.
+ * Which deployment the commands act on: a file in deployments/. "diana-v6" is the main version 6
+ * deployment and "diana-v6-drill" its short-fused twin; "diana-v5" and "diana-v5-drill" are
+ * version 5, and so on back to "diana", version 1.
  */
-export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v5";
+export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v6";
 export const STATE_DIR = resolve(ROOT, ".state", DEPLOYMENT);
 
 export interface Network {
@@ -54,10 +54,12 @@ export interface Deployment {
   /** Version 5: the operators contract the governor created, and the readers. */
   operators?: Address;
   readers?: Address[];
+  /** Version 6: the hatch, deployed just before the governor and naming it. */
+  hatch?: Address;
 }
 
 /** Where each deployment's services listen by default; main and drill must not share ports. */
-const BASE_PORTS: Record<string, number> = { "diana-v5": 8787, "diana-v5-drill": 8797, "diana-v4": 8787, "diana-v4-drill": 8797 };
+const BASE_PORTS: Record<string, number> = { "diana-v6": 8787, "diana-v6-drill": 8797, "diana-v5": 8787, "diana-v5-drill": 8797 };
 export const basePort = () => BASE_PORTS[DEPLOYMENT] ?? 8787;
 
 /**
@@ -92,8 +94,9 @@ export function windowTargets(): Address[] {
   return readdirSync(dir)
     .filter((f) => f.endsWith(".json"))
     .map((f) => JSON.parse(readFileSync(resolve(dir, f), "utf8")) as Deployment)
-    .filter((d) => d.version >= 2)
-    .flatMap((d) => [d.rollup, d.promiseCourt, d.operators].filter((a): a is Address => a !== undefined))
+    // Older versions are wound down from their own tags, with their own windows.
+    .filter((d) => d.version >= 5)
+    .flatMap((d) => [d.rollup, d.promiseCourt, d.operators, d.hatch].filter((a): a is Address => a !== undefined))
     .sort();
 }
 

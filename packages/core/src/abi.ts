@@ -69,9 +69,9 @@ export const exitGovernorAbi = [
             "internalType": "uint64"
           },
           {
-            "name": "hatchDelay",
-            "type": "uint64",
-            "internalType": "uint64"
+            "name": "hatch",
+            "type": "address",
+            "internalType": "contract Hatch"
           },
           {
             "name": "policyDelay",
@@ -909,6 +909,13 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
+    "name": "closeByHatch",
+    "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
     "name": "demandReveal",
     "inputs": [
       {
@@ -1156,143 +1163,13 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "hatchDelay",
+    "name": "hatch",
     "inputs": [],
     "outputs": [
-      {
-        "name": "",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "hatchExit",
-    "inputs": [
-      {
-        "name": "p",
-        "type": "tuple",
-        "internalType": "struct AccountProof",
-        "components": [
-          {
-            "name": "account",
-            "type": "address",
-            "internalType": "address"
-          },
-          {
-            "name": "balance",
-            "type": "uint256",
-            "internalType": "uint256"
-          },
-          {
-            "name": "nonce",
-            "type": "uint64",
-            "internalType": "uint64"
-          },
-          {
-            "name": "blind",
-            "type": "bytes32",
-            "internalType": "bytes32"
-          },
-          {
-            "name": "policy",
-            "type": "tuple",
-            "internalType": "struct Policy",
-            "components": [
-              {
-                "name": "cap",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "allowance",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "last",
-                "type": "uint64",
-                "internalType": "uint64"
-              },
-              {
-                "name": "guardian",
-                "type": "address",
-                "internalType": "address"
-              },
-              {
-                "name": "frozen",
-                "type": "bool",
-                "internalType": "bool"
-              },
-              {
-                "name": "pending",
-                "type": "bool",
-                "internalType": "bool"
-              },
-              {
-                "name": "pendingCap",
-                "type": "uint256",
-                "internalType": "uint256"
-              },
-              {
-                "name": "pendingGuardian",
-                "type": "address",
-                "internalType": "address"
-              },
-              {
-                "name": "pendingAt",
-                "type": "uint64",
-                "internalType": "uint64"
-              }
-            ]
-          },
-          {
-            "name": "siblings",
-            "type": "bytes32[]",
-            "internalType": "bytes32[]"
-          }
-        ]
-      }
-    ],
-    "outputs": [
-      {
-        "name": "claimId",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "hatchExited",
-    "inputs": [
       {
         "name": "",
         "type": "address",
-        "internalType": "address"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "bool",
-        "internalType": "bool"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "hatchInboxEnd",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "uint64",
-        "internalType": "uint64"
+        "internalType": "contract Hatch"
       }
     ],
     "stateMutability": "view"
@@ -1319,19 +1196,6 @@ export const exitGovernorAbi = [
         "name": "",
         "type": "uint64",
         "internalType": "uint64"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
-    "name": "hatchRoot",
-    "inputs": [],
-    "outputs": [
-      {
-        "name": "",
-        "type": "bytes32",
-        "internalType": "bytes32"
       }
     ],
     "stateMutability": "view"
@@ -1572,13 +1436,6 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "openHatch",
-    "inputs": [],
-    "outputs": [],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
     "name": "operators",
     "inputs": [],
     "outputs": [
@@ -1645,7 +1502,7 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "payoutClaimed",
+    "name": "payoutClaim",
     "inputs": [
       {
         "name": "",
@@ -1656,8 +1513,8 @@ export const exitGovernorAbi = [
     "outputs": [
       {
         "name": "",
-        "type": "bool",
-        "internalType": "bool"
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -1706,6 +1563,35 @@ export const exitGovernorAbi = [
       }
     ],
     "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "queueByHatch",
+    "inputs": [
+      {
+        "name": "to",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "amount",
+        "type": "uint256",
+        "internalType": "uint256"
+      },
+      {
+        "name": "caller",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
   },
   {
     "type": "function",
@@ -1791,44 +1677,6 @@ export const exitGovernorAbi = [
   },
   {
     "type": "function",
-    "name": "refundDeposit",
-    "inputs": [
-      {
-        "name": "k",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "claimId",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "stateMutability": "nonpayable"
-  },
-  {
-    "type": "function",
-    "name": "refunded",
-    "inputs": [
-      {
-        "name": "",
-        "type": "uint256",
-        "internalType": "uint256"
-      }
-    ],
-    "outputs": [
-      {
-        "name": "",
-        "type": "bool",
-        "internalType": "bool"
-      }
-    ],
-    "stateMutability": "view"
-  },
-  {
-    "type": "function",
     "name": "rejectUnrevealed",
     "inputs": [
       {
@@ -1839,6 +1687,19 @@ export const exitGovernorAbi = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "reserve",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -2068,6 +1929,19 @@ export const exitGovernorAbi = [
     ],
     "outputs": [],
     "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "voidFrom",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
   },
   {
     "type": "function",
@@ -2344,6 +2218,25 @@ export const exitGovernorAbi = [
   },
   {
     "type": "event",
+    "name": "ClaimVoided",
+    "inputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "dropped",
+        "type": "uint256",
+        "indexed": false,
+        "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
     "name": "DataDemanded",
     "inputs": [
       {
@@ -2394,25 +2287,6 @@ export const exitGovernorAbi = [
         "type": "bytes",
         "indexed": false,
         "internalType": "bytes"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
-    "name": "DepositRefunded",
-    "inputs": [
-      {
-        "name": "claimId",
-        "type": "uint256",
-        "indexed": true,
-        "internalType": "uint256"
-      },
-      {
-        "name": "inboxIndex",
-        "type": "uint64",
-        "indexed": true,
-        "internalType": "uint64"
       }
     ],
     "anonymous": false
@@ -2524,50 +2398,6 @@ export const exitGovernorAbi = [
   },
   {
     "type": "event",
-    "name": "HatchExitQueued",
-    "inputs": [
-      {
-        "name": "claimId",
-        "type": "uint256",
-        "indexed": true,
-        "internalType": "uint256"
-      },
-      {
-        "name": "account",
-        "type": "address",
-        "indexed": true,
-        "internalType": "address"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
-    "name": "HatchOpened",
-    "inputs": [
-      {
-        "name": "batches",
-        "type": "uint64",
-        "indexed": false,
-        "internalType": "uint64"
-      },
-      {
-        "name": "inboxEnd",
-        "type": "uint64",
-        "indexed": false,
-        "internalType": "uint64"
-      },
-      {
-        "name": "accountsRoot",
-        "type": "bytes32",
-        "indexed": false,
-        "internalType": "bytes32"
-      }
-    ],
-    "anonymous": false
-  },
-  {
-    "type": "event",
     "name": "KeyBound",
     "inputs": [
       {
@@ -2600,6 +2430,31 @@ export const exitGovernorAbi = [
         "type": "uint256",
         "indexed": false,
         "internalType": "uint256"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "PayoutCorrected",
+    "inputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "batchIndex",
+        "type": "uint64",
+        "indexed": true,
+        "internalType": "uint64"
+      },
+      {
+        "name": "position",
+        "type": "uint32",
+        "indexed": false,
+        "internalType": "uint32"
       }
     ],
     "anonymous": false
@@ -2785,16 +2640,6 @@ export const exitGovernorAbi = [
   },
   {
     "type": "error",
-    "name": "HatchNotDue",
-    "inputs": []
-  },
-  {
-    "type": "error",
-    "name": "HatchNotOpen",
-    "inputs": []
-  },
-  {
-    "type": "error",
     "name": "InboxOverdue",
     "inputs": [
       {
@@ -2866,17 +2711,6 @@ export const exitGovernorAbi = [
   },
   {
     "type": "error",
-    "name": "NoSuchEntry",
-    "inputs": [
-      {
-        "name": "inboxIndex",
-        "type": "uint64",
-        "internalType": "uint64"
-      }
-    ]
-  },
-  {
-    "type": "error",
     "name": "NotCourt",
     "inputs": []
   },
@@ -2898,6 +2732,11 @@ export const exitGovernorAbi = [
   },
   {
     "type": "error",
+    "name": "NotHatch",
+    "inputs": []
+  },
+  {
+    "type": "error",
     "name": "NotOperators",
     "inputs": []
   },
@@ -2909,6 +2748,17 @@ export const exitGovernorAbi = [
         "name": "account",
         "type": "address",
         "internalType": "address"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "NotVouched",
+    "inputs": [
+      {
+        "name": "index",
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ]
   },
@@ -2927,6 +2777,17 @@ export const exitGovernorAbi = [
     "type": "error",
     "name": "NothingToClaim",
     "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "OverCapacity",
+    "inputs": [
+      {
+        "name": "room",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ]
   },
   {
     "type": "error",
@@ -3864,9 +3725,19 @@ export const adjudicatorAbi = [
     ],
     "outputs": [
       {
-        "name": "",
+        "name": "fraud",
         "type": "uint8",
         "internalType": "uint8"
+      },
+      {
+        "name": "payTo",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "payAmount",
+        "type": "uint256",
+        "internalType": "uint256"
       }
     ],
     "stateMutability": "view"
@@ -4826,6 +4697,19 @@ export const operatorsAbi = [
   },
   {
     "type": "function",
+    "name": "depositRoom",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "era",
     "inputs": [],
     "outputs": [
@@ -4904,6 +4788,38 @@ export const operatorsAbi = [
         "name": "",
         "type": "uint256",
         "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "operatorCount",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "operatorList",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
       }
     ],
     "stateMutability": "view"
@@ -5354,6 +5270,392 @@ export const operatorsAbi = [
   {
     "type": "error",
     "name": "WrongKey",
+    "inputs": []
+  }
+] as const;
+
+export const hatchAbi = [
+  {
+    "type": "constructor",
+    "inputs": [
+      {
+        "name": "gov",
+        "type": "address",
+        "internalType": "address"
+      },
+      {
+        "name": "delay",
+        "type": "uint64",
+        "internalType": "uint64"
+      },
+      {
+        "name": "adj",
+        "type": "address",
+        "internalType": "contract Adjudicator"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "adjudicator",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract Adjudicator"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "batches",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "closeAt",
+    "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "exited",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "governor",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "contract IHatchGovernor"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "hatchDelay",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "hatchExit",
+    "inputs": [
+      {
+        "name": "p",
+        "type": "tuple",
+        "internalType": "struct AccountProof",
+        "components": [
+          {
+            "name": "account",
+            "type": "address",
+            "internalType": "address"
+          },
+          {
+            "name": "balance",
+            "type": "uint256",
+            "internalType": "uint256"
+          },
+          {
+            "name": "nonce",
+            "type": "uint64",
+            "internalType": "uint64"
+          },
+          {
+            "name": "blind",
+            "type": "bytes32",
+            "internalType": "bytes32"
+          },
+          {
+            "name": "policy",
+            "type": "tuple",
+            "internalType": "struct Policy",
+            "components": [
+              {
+                "name": "cap",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "allowance",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "last",
+                "type": "uint64",
+                "internalType": "uint64"
+              },
+              {
+                "name": "guardian",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "frozen",
+                "type": "bool",
+                "internalType": "bool"
+              },
+              {
+                "name": "pending",
+                "type": "bool",
+                "internalType": "bool"
+              },
+              {
+                "name": "pendingCap",
+                "type": "uint256",
+                "internalType": "uint256"
+              },
+              {
+                "name": "pendingGuardian",
+                "type": "address",
+                "internalType": "address"
+              },
+              {
+                "name": "pendingAt",
+                "type": "uint64",
+                "internalType": "uint64"
+              }
+            ]
+          },
+          {
+            "name": "siblings",
+            "type": "bytes32[]",
+            "internalType": "bytes32[]"
+          }
+        ]
+      }
+    ],
+    "outputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "inboxEnd",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "open",
+    "inputs": [],
+    "outputs": [],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "refundDeposit",
+    "inputs": [
+      {
+        "name": "k",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "stateMutability": "nonpayable"
+  },
+  {
+    "type": "function",
+    "name": "refunded",
+    "inputs": [
+      {
+        "name": "",
+        "type": "uint256",
+        "internalType": "uint256"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bool",
+        "internalType": "bool"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
+    "name": "root",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "",
+        "type": "bytes32",
+        "internalType": "bytes32"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "event",
+    "name": "DepositRefunded",
+    "inputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "inboxIndex",
+        "type": "uint64",
+        "indexed": true,
+        "internalType": "uint64"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "HatchExitQueued",
+    "inputs": [
+      {
+        "name": "claimId",
+        "type": "uint256",
+        "indexed": true,
+        "internalType": "uint256"
+      },
+      {
+        "name": "account",
+        "type": "address",
+        "indexed": true,
+        "internalType": "address"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "event",
+    "name": "HatchOpened",
+    "inputs": [
+      {
+        "name": "batches",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "inboxEnd",
+        "type": "uint64",
+        "indexed": false,
+        "internalType": "uint64"
+      },
+      {
+        "name": "accountsRoot",
+        "type": "bytes32",
+        "indexed": false,
+        "internalType": "bytes32"
+      }
+    ],
+    "anonymous": false
+  },
+  {
+    "type": "error",
+    "name": "HatchIsOpen",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "HatchNotDue",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "HatchNotOpen",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NoSuchEntry",
+    "inputs": [
+      {
+        "name": "inboxIndex",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "NotFinal",
+    "inputs": [
+      {
+        "name": "index",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ]
+  },
+  {
+    "type": "error",
+    "name": "NotGovernor",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "NothingToClaim",
+    "inputs": []
+  },
+  {
+    "type": "error",
+    "name": "ProofMismatch",
     "inputs": []
   }
 ] as const;

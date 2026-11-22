@@ -2,7 +2,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { randomBytes } from "node:crypto";
-import { bytesToHex, formatEther, hexToBytes, hexToString, isAddress, keccak256 } from "viem";
+import { bytesToHex, formatEther, hexToBytes, hexToString, isAddress, keccak256, maxUint256 } from "viem";
 import {
   alarmText,
   attestText,
@@ -28,8 +28,7 @@ import {
   ZERO_ADDRESS,
 } from "@exitgov/core";
 import type { AccountProof, Address, BatchHeader, Hex, Opening, Payment } from "@exitgov/core";
-import { deployAdjudicator, deployGovernor, publicClient, read, readOps, write, writeCourt, writeOps } from "./chain.js";
-import type { GovernorConfig } from "./chain.js";
+import { deployAdjudicator, deployGovernor, publicClient, read, readOps, write, writeCourt, writeHatch, writeOps } from "./chain.js";
 import { basePort, DEPLOYMENT, deploymentFile, diana, loadDeployment, operatorApis, operators, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
 import { drillFile, lyingBatch } from "./drill.js";
@@ -194,29 +193,32 @@ async function main(argv: string[]) {
       const readers = [r1!.evm, r2!.evm];
       const adjudicator = await deployAdjudicator(seq!);
       console.log(`Adjudicator ${adjudicator.address} in block ${adjudicator.block}: ${adjudicator.hash}`);
-      const config: GovernorConfig = {
+      const { hatchDelay, ...rest } = p;
+      const config = {
         chainId: diana.chainId,
         sequencer: seq!.evm,
         watchers,
         readers,
         adjudicator: adjudicator.address,
         resumeQuorum: 2,
-        ...p,
+        ...rest,
         burstBps: 200,
         refillBpsPerHour: 2000,
         maxTxsPerBatch: 32,
       };
-      const g = await deployGovernor(seq!, config, p.bondFloor);
+      const { hatch, governor: g } = await deployGovernor(seq!, config, hatchDelay, p.bondFloor);
+      console.log(`Hatch ${hatch.address} in block ${hatch.block}: ${hatch.hash}`);
       const kemKeys = await Promise.all([seq!.evm, ...watchers, ...readers].map(async (a) => bytesToHex(await registryKemKey(a))));
       const record: Deployment = {
         network: diana.chainId,
-        version: 5,
+        version: 6,
         rollup: g.address,
         adjudicator: adjudicator.address,
         promiseCourt: ((await read(g.address, "promiseCourt")) as Address).toLowerCase() as Address,
         operators: ((await read(g.address, "operators")) as Address).toLowerCase() as Address,
+        hatch: hatch.address,
         deployTx: g.hash,
-        deployBlock: g.block,
+        deployBlock: hatch.block,
         sequencer: seq!.evm,
         watchers,
         auditor: readers[0]!,
@@ -238,11 +240,13 @@ async function main(argv: string[]) {
         console.log(`${name.padEnd(10)} bound key ${bound === keccak256(bytesToHex(a.pq.publicKey)) ? "matches" : "DIFFERS FROM"} our ML-DSA-87 key`);
       }
       const ops = d.operators!;
-      const [active, era, minBond, hatchPool, escrow, batches, attested, inbox, inboxEnd, claims, head, frozenUntil, budget, hatchOpen] = await Promise.all([
+      const [active, era, minBond, hatchPool, room, reserve, escrow, batches, attested, inbox, inboxEnd, claims, head, frozenUntil, budget, hatchOpen] = await Promise.all([
         readOps(ops, "sequencer"),
         readOps(ops, "era"),
         readOps(ops, "minBond"),
         readOps(ops, "hatchPool"),
+        readOps(ops, "depositRoom"),
+        read(d.rollup, "reserve"),
         read(d.rollup, "escrow"),
         read(d.rollup, "batchCount"),
         read(d.rollup, "attestedCount"),
@@ -261,7 +265,8 @@ async function main(argv: string[]) {
       const bonds = await Promise.all(operators(d).map(async (o) => `${o}${(o as string) === (active as string).toLowerCase() ? " (active)" : ""} ${formatEther((await readOps(ops, "bondOf", [o])) as bigint)} QOR`));
       console.log(`sequencer era ${era}; operators and bonds: ${bonds.join(", ")}; minimum bond ${formatEther(minBond as bigint)} QOR`);
       console.log(`readers: ${(d.readers ?? []).join(", ")}${(hatchPool as bigint) > 0n ? `; hatch pool ${formatEther(hatchPool as bigint)} QOR` : ""}`);
-      console.log(`escrow ${formatEther(escrow as bigint)} QOR`);
+      const roomText = (room as bigint) === maxUint256 ? "no limit" : `${formatEther(room as bigint)} QOR more`;
+      console.log(`escrow ${formatEther(escrow as bigint)} QOR, taking ${roomText}; reserve ${formatEther(reserve as bigint)} QOR`);
       console.log(`books: ${formatEther(supply)} QOR in accounts + ${formatEther(exited)} QOR sent out = ${formatEther(supply + exited)} QOR deposited`);
       console.log(`budget ${formatEther(available)} of ${formatEther(capacity)} QOR, refill ${formatEther(perHour)} QOR an hour${frozen ? `, FROZEN until ${new Date(Number(frozenUntil) * 1000).toISOString()}` : ""}`);
       console.log(`batches ${batches} (${attested} attested), inbox ${inboxEnd} of ${inbox} consumed, claims ${claims} (next to pay: ${head})${hatchOpen ? ", HATCH OPEN" : ""}`);
@@ -465,7 +470,7 @@ async function main(argv: string[]) {
       return;
     }
     case "hatch": {
-      const r = await write(await loadActor("watcher-1"), loadDeployment().rollup, "openHatch", []);
+      const r = await writeHatch(await loadActor("watcher-1"), loadDeployment().hatch!, "open", []);
       console.log(`escape hatch opened: ${r.transactionHash}`);
       return;
     }
@@ -478,12 +483,12 @@ async function main(argv: string[]) {
       const p = saved?.kind === "account"
         ? saved.account
         : revive(((await api(WATCHTOWER, `/proof/${a.evm}`, undefined, await signIn(WATCHTOWER, d, a))) as { proof: AccountProof }).proof);
-      const r = await write(a, d.rollup, "hatchExit", [p]);
+      const r = await writeHatch(a, d.hatch!, "hatchExit", [p]);
       console.log(`hatch exit of ${formatEther(p.balance)} QOR queued: ${r.transactionHash}`);
       return;
     }
     case "refund": {
-      const r = await write(await loadActor("watcher-1"), loadDeployment().rollup, "refundDeposit", [BigInt(need(args[0], "inbox index"))]);
+      const r = await writeHatch(await loadActor("watcher-1"), loadDeployment().hatch!, "refundDeposit", [BigInt(need(args[0], "inbox index"))]);
       console.log(`refund queued: ${r.transactionHash}`);
       return;
     }

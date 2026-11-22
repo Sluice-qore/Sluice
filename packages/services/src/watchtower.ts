@@ -7,6 +7,7 @@ import {
   checkBatch,
   decodePlaintext,
   exitGovernorAbi,
+  hatchAbi,
   isUserKind,
   KIND_CANCEL,
   KIND_EXIT,
@@ -22,18 +23,19 @@ import {
   headerState,
 } from "@exitgov/core";
 import type { Address, BatchHeader, Opening, Verdict } from "@exitgov/core";
-import { errorText, getLogs, publicClient, read, readOps, write, writeCourt, writeOps } from "./chain.js";
+import { errorText, getLogs, publicClient, read, readHatch, readOps, write, writeCourt, writeHatch, writeOps } from "./chain.js";
 import { diana, loadDeployment, windowTargets } from "./config.js";
 import { addressParam, HttpError, serve } from "./http.js";
 import { loadActor } from "./keys.js";
 import type { Actor } from "./keys.js";
 import { txQueue, WINDOW_UQOR } from "./native.js";
-import { BoundKeys, inboxAt, inboxRange, openBatch, registryKey, senders } from "./rollup.js";
+import { BoundKeys, convictedPayouts, inboxAt, inboxRange, openBatch, registryKey, senders } from "./rollup.js";
 import { runSequencer } from "./sequencer.js";
 import { Sessions } from "./signin.js";
 
 const REASON_INVARIANT = 1;
 const REASON_DATA_UNAVAILABLE = 2;
+const FRAUD_WRONG_PAYOUT = 9;
 const KEEPER_EVERY_MS = 60_000;
 // Watchtowers act on the same events. Each waits this much longer than the one before it in the
 // deployment's watcher list, so the first one's transaction lands before the next one looks.
@@ -69,6 +71,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const send = txQueue(me, WINDOW_UQOR, windowTargets(), log);
   if (sequencerPort) runSequencer(name, sequencerPort, 10_000, send).catch((e: unknown) => log(`the standby sequencer stopped: ${errorText(e)}`));
   const ops = d.operators!;
+  const hatchAt = d.hatch!;
   const watcherIndex = d.watchers.map((w) => w.toLowerCase()).indexOf(me.evm);
   const isWatcher = watcherIndex >= 0;
   // Watchtowers act in turn: the watchers in order, then the readers.
@@ -79,10 +82,8 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const snapshots = new Map<bigint, RollupState>();
   let next = 0n; // the next batch index to verify
   const unreadable = new Map<bigint, { header: BatchHeader; signer: Address; block: bigint }>();
-  /** Batches found wrong, kept to replay again if one is convicted after it was final. */
+  /** Batches found wrong, kept to replay again once a payout in one is convicted after it was final. */
   const wrong = new Map<bigint, { header: BatchHeader; signer: Address; salt: Hex; plaintext: Hex; block: bigint }>();
-  /** A convicted batch whose state lied: nobody honest can follow past it, so payouts stay frozen. */
-  let stuck: bigint | null = null;
   const alarmed = new Set<string>();
   /** Batches whose data a watcher demanded, by their reveal deadline. */
   const demanded = new Map<bigint, bigint>();
@@ -183,11 +184,10 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
 
   /**
    * A watcher's signed alarm. A reader cannot freeze payouts; for unreadable data it signs a demand
-   * instead, which starts the same reveal obligation (SPEC section 12). `round` lets a watcher
-   * renew a freeze on the same batch.
+   * instead, which starts the same reveal obligation (SPEC section 12).
    */
-  const alarm = async (b: bigint, reason: number, why: string, round = 0n) => {
-    const key = `${b}:${reason}:${round}`;
+  const alarm = async (b: bigint, reason: number, why: string) => {
+    const key = `${b}:${reason}`;
     if (alarmed.has(key)) return;
     alarmed.add(key);
     if (!isWatcher) {
@@ -226,17 +226,18 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     log(`attested batch ${h.index}: block ${r.blockNumber}, tx ${r.transactionHash}`);
   };
 
-  /** The contract keeps its convictions private, so a conviction is read from its event. */
-  const convictedOnChain = async (b: bigint, from: bigint) => {
-    const logs = await getLogs(d.rollup, from, await publicClient.getBlockNumber({ cacheTime: 0 }));
-    return parseEventLogs({ abi: exitGovernorAbi, logs, eventName: "BatchConvicted" }).some((e) => e.args.index === b);
-  };
-
-  const verify = async (header: BatchHeader, signer: Address, salt: Hex, plaintext: Hex, block: bigint, convicted = false) => {
+  const verify = async (header: BatchHeader, signer: Address, salt: Hex, plaintext: Hex, block: bigint) => {
     const b = header.index;
     const entries = await inboxRange(d.rollup, header.inboxStart, header.inboxEnd);
     await keys.load(senders(plaintext));
-    const v: Verdict = checkBatch({ state, rules: keys.rules(), header, salt, plaintext, inbox: (i) => entries.find((e) => e.index === i), convicted });
+    const check = (convicted?: (i: number) => boolean): Verdict =>
+      checkBatch({ state, rules: keys.rules(), header, salt, plaintext, inbox: (i) => entries.find((e) => e.index === i), convicted });
+    let v = check();
+    // Payouts already convicted were repaired on chain; each one left is convicted in turn.
+    if (v.kind === "challengeTransition" && v.payoutOnly) {
+      const convicted = await convictedPayouts(d.rollup, b, header.txCount);
+      v = check((i) => convicted.has(i));
+    }
     if (v.kind === "ok") {
       state = v.next;
       snapshots.set(b, state.clone());
@@ -250,13 +251,13 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     // When catching up on history, the batch may already be gone; its BatchRejected event follows.
     if (!(await stillLive(header))) return log(`batch ${b} is no longer live; waiting for its rejection`);
     if (v.kind === "unavailable") return alarm(b, REASON_DATA_UNAVAILABLE, v.reason);
-    if (convicted) return;
     log(`batch ${b} is wrong: ${v.reason}`);
     wrong.set(b, { header, signer, salt, plaintext, block });
-    // A wrong batch that is already final is convicted rather than dropped (SPEC section 11).
+    // A wrong batch that is already final is convicted rather than dropped (SPEC section 11); a lie
+    // about its state closes the rollup, which cannot happen once the hatch is open.
     const final = (await read(d.rollup, "isFinal", [b])) as boolean;
-    // Catching up on history, its BatchConvicted event may still be ahead; the handler follows it from there.
-    if (final && (await convictedOnChain(b, block))) return log(`batch ${b} was already convicted`);
+    const payoutOnly = v.kind === "challengeTransition" && v.payoutOnly === true;
+    if (final && !payoutOnly && ((await read(d.rollup, "hatchOpen")) as boolean)) return log(`batch ${b} lied about the state, but the hatch is open`);
     // Watchers after the first wait their turn, so two do not send the same proof and one revert.
     await stagger(STAGGER_MS / 2);
     if (!(await stillLive(header))) return log(`batch ${b} was rejected on another watcher's proof`);
@@ -264,9 +265,21 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       if (final && errorText(e).includes("AlreadyConvicted")) return null;
       throw e;
     });
-    if (!r) return log(`batch ${b} was already convicted`);
+    if (!r) return log(`that lie in batch ${b} was already convicted`);
     const [submitted, caught] = await Promise.all([publicClient.getBlock({ blockNumber: block }), publicClient.getBlock({ blockNumber: r.blockNumber })]);
-    log(`${final ? "convicted final" : "challenged"} batch ${b}: block ${r.blockNumber}, ${r.blockNumber - block} blocks and ${caught.timestamp - submitted.timestamp} s after it landed, tx ${r.transactionHash}`);
+    const what = !final ? "challenged batch" : payoutOnly ? "convicted a payout in final batch" : "convicted the state of final batch";
+    log(`${what} ${b}: block ${r.blockNumber}, ${r.blockNumber - block} blocks and ${caught.timestamp - submitted.timestamp} s after it landed, tx ${r.transactionHash}`);
+  };
+
+  /** Batch b and every later one are gone: back to the state before them. */
+  const rollBack = (b: bigint) => {
+    state = b === 0n ? new RollupState(d.rollup) : snapshots.get(b - 1n)!.clone();
+    for (const k of [...snapshots.keys()]) if (k >= b) snapshots.delete(k);
+    for (const k of [...unreadable.keys()]) if (k >= b) unreadable.delete(k);
+    for (const k of [...verified.keys()]) if (k >= b) verified.delete(k);
+    for (const [k, p] of payouts) if (p.batch >= b) payouts.delete(k);
+    for (const k of [...demanded.keys()]) if (k >= b) demanded.delete(k);
+    next = b;
   };
 
   const onLog = async (ev: Event) => {
@@ -274,26 +287,29 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     if (ev.eventName === "BatchRejected") {
       const b = a.index as bigint;
       log(`batch ${b} rejected (reason ${a.reason}); rolling back`);
-      state = b === 0n ? new RollupState(d.rollup) : snapshots.get(b - 1n)!.clone();
-      for (const k of [...snapshots.keys()]) if (k >= b) snapshots.delete(k);
-      for (const k of [...unreadable.keys()]) if (k >= b) unreadable.delete(k);
-      for (const k of [...verified.keys()]) if (k >= b) verified.delete(k);
-      for (const [k, p] of payouts) if (p.batch >= b) payouts.delete(k);
-      for (const k of [...demanded.keys()]) if (k >= b) demanded.delete(k);
-      next = b;
-      return;
+      return rollBack(b);
     }
     if (ev.eventName === "BatchConvicted") {
       const b = a.index as bigint;
-      log(`batch ${b} convicted after it was final (reason ${a.reason}): ${formatEther(a.slashed as bigint)} QOR slashed, payouts frozen`);
+      const slashed = formatEther(a.slashed as bigint);
+      if (Number(a.reason) !== FRAUD_WRONG_PAYOUT) {
+        log(`batch ${b} convicted after it was final (reason ${a.reason}): ${slashed} QOR slashed; the rollup closes at the batch before it`);
+        return rollBack(b);
+      }
+      log(`a payout in final batch ${b} convicted: ${slashed} QOR slashed; the contract voids the lie and queues the right payout`);
       const w = wrong.get(b);
       if (!w || next !== b) return;
-      await verify(w.header, w.signer, w.salt, w.plaintext, w.block, true);
-      if (next === b) {
-        stuck = b;
-        return log(`cannot follow past batch ${b}: its state lied. Keeping payouts frozen`);
-      }
-      return log(`followed past convicted batch ${b}: only its payout lied, and the watchers veto its claim`);
+      await verify(w.header, w.signer, w.salt, w.plaintext, w.block);
+      if (next > b) log(`followed past batch ${b}: its state is honest`);
+      return;
+    }
+    if (ev.eventName === "PayoutCorrected") {
+      log(`payout ${a.claimId} queued in place of the lie at transition ${a.position} of batch ${a.batchIndex}`);
+      return;
+    }
+    if (ev.eventName === "ClaimVoided") {
+      log(`claim ${a.claimId} voided: ${formatEther(a.dropped as bigint)} QOR of it will not be paid`);
+      return;
     }
     if (ev.eventName === "RevealDemanded") {
       demanded.set(a.index as bigint, a.deadline as bigint);
@@ -342,7 +358,10 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const keeper = async () => {
     for (const [key, p] of payouts) {
       if (!((await read(d.rollup, "isFinal", [p.batch])) as boolean)) continue;
-      if ((await read(d.rollup, "payoutClaimed", [(p.batch << 32n) | BigInt(p.opening.index)])) as boolean) continue;
+      // Only a batch a second bonded operator vouched for pays out, until the hatch opens (SPEC section 13).
+      const [attested, hatchOpen] = (await Promise.all([read(d.rollup, "attestedCount"), read(d.rollup, "hatchOpen")])) as [bigint, boolean];
+      if (p.batch >= attested && !hatchOpen) continue;
+      if (((await read(d.rollup, "payoutClaim", [(p.batch << 32n) | BigInt(p.opening.index)])) as bigint) !== 0n) continue;
       const o = p.opening;
       const r = await send(() => write(me, d.rollup, "claimPayout", [p.batch, o]));
       log(`claimed the payout of ${formatEther(o.payAmount)} QOR to ${o.payTo} from batch ${p.batch}: tx ${r.transactionHash}`);
@@ -351,7 +370,6 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     }
     await vouchBehind();
     await rejectUnrevealed();
-    await keepFrozen();
     await hatch();
     await payQueue();
   };
@@ -365,14 +383,6 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     if (v) await attest(v.header, v.signer);
   };
 
-  /** While stuck behind a convicted state lie, renew the freeze before it runs out. */
-  const keepFrozen = async () => {
-    if (stuck === null || !isWatcher) return;
-    const [until, count] = (await Promise.all([read(d.rollup, "frozenUntil"), read(d.rollup, "freezeCount")])) as [bigint, bigint];
-    if (until > BigInt(Math.floor(Date.now() / 1000)) + 900n) return;
-    await alarm(stuck, REASON_INVARIANT, `cannot follow past convicted batch ${stuck}`, count);
-  };
-
   /** A batch whose demanded data was not revealed in time is rejected, and its signer's bond slashed. Anyone may do it. */
   const rejectUnrevealed = async () => {
     const now = BigInt(Math.floor(Date.now() / 1000));
@@ -384,29 +394,34 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     }
   };
 
+  /**
+   * Opens the hatch when every operator has stopped, and once it is open, by that or by a
+   * conviction, carries every account and unbatched deposit out (SPEC section 15).
+   */
   const hatch = async () => {
     if (!((await read(d.rollup, "hatchOpen")) as boolean)) {
       const head = (await read(d.rollup, "headInboxEnd")) as bigint;
       if (head >= ((await read(d.rollup, "inboxLength")) as bigint)) return;
       const waiting = await inboxAt(d.rollup, head);
-      if (BigInt(Math.floor(Date.now() / 1000)) < waiting.time + ((await read(d.rollup, "hatchDelay")) as bigint)) return;
-      const r = await send(() => write(me, d.rollup, "openHatch", [])).catch((e: unknown) => log(`the hatch is due but not open yet: ${errorText(e)}`));
+      if (BigInt(Math.floor(Date.now() / 1000)) < waiting.time + ((await readHatch(hatchAt, "hatchDelay")) as bigint)) return;
+      const r = await send(() => writeHatch(me, hatchAt, "open", [])).catch((e: unknown) => log(`the hatch is due but not open yet: ${errorText(e)}`));
       if (r) log(`opened the escape hatch: inbox entry ${head} waited past hatchDelay. tx ${r.transactionHash}`);
       return;
     }
     const last = snapshots.get(next - 1n);
+    if (last && last.opening().accountsRoot !== ((await readHatch(hatchAt, "root")) as Hex)) return log("the hatch state is not the state this watchtower holds");
     for (const [account, acct] of last?.entries() ?? []) {
-      if (acct.balance === 0n || ((await read(d.rollup, "hatchExited", [account])) as boolean)) continue;
+      if (acct.balance === 0n || ((await readHatch(hatchAt, "exited", [account])) as boolean)) continue;
       const p = last!.proof(account);
-      const r = await send(() => write(me, d.rollup, "hatchExit", [p]));
+      const r = await send(() => writeHatch(me, hatchAt, "hatchExit", [p]));
       log(`queued ${account}'s hatch exit of ${formatEther(p.balance)} QOR: tx ${r.transactionHash}`);
     }
-    const start = (await read(d.rollup, "hatchInboxEnd")) as bigint;
+    const start = (await readHatch(hatchAt, "inboxEnd")) as bigint;
     const length = (await read(d.rollup, "inboxLength")) as bigint;
     for (let k = start; k < length; k++) {
       const e = await inboxAt(d.rollup, k);
-      if (e.kind !== 1 || ((await read(d.rollup, "refunded", [k])) as boolean)) continue;
-      const r = await send(() => write(me, d.rollup, "refundDeposit", [k]));
+      if (e.kind !== 1 || ((await readHatch(hatchAt, "refunded", [k])) as boolean)) continue;
+      const r = await send(() => writeHatch(me, hatchAt, "refundDeposit", [k]));
       log(`queued the refund of deposit ${k} (${formatEther(e.amount)} QOR to ${e.account}): tx ${r.transactionHash}`);
     }
   };
@@ -476,8 +491,10 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     try {
       const head = await publicClient.getBlockNumber();
       if (head < fromBlock) return;
-      const logs = await getLogs(d.rollup, fromBlock, head);
-      const events = parseEventLogs({ abi: exitGovernorAbi, logs }) as unknown as Event[];
+      const [logs, hatchLogs] = await Promise.all([getLogs(d.rollup, fromBlock, head), getLogs(hatchAt, fromBlock, head)]);
+      const events = [...parseEventLogs({ abi: exitGovernorAbi, logs }), ...parseEventLogs({ abi: hatchAbi, logs: hatchLogs })] as unknown as Event[];
+      // In chain order: a closing conviction comes before the hatch it opens.
+      events.sort((x, y) => (x.blockNumber === y.blockNumber ? x.logIndex! - y.logIndex! : Number(x.blockNumber! - y.blockNumber!)));
       for (const ev of events) await onLog(ev);
       for (const ev of parseEventLogs({ abi: promiseCourtAbi, logs: await getLogs(court, fromBlock, head), eventName: "PromiseClaimed" })) {
         await answer(ev.args.id, ev.args.txHash, ev.args.batchIndex);
