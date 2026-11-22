@@ -35,6 +35,8 @@ abstract contract Governor is PQKeys {
     function _addToEscrow(uint256 amount) internal;
     function _queuePayout(address to, uint256 amount) internal returns (uint256 claimId);
     function _onAlarm(uint64 subject, uint8 reason) internal virtual;   // optional hook
+    function _voidClaim(uint256 claimId) internal;                      // stop paying one claim
+    function _isVoid(uint256 claimId) internal view virtual returns (bool); // optional hook
 
     // what anyone calls
     function processQueue(uint256 maxSteps) external returns (uint256 paidTotal);
@@ -111,6 +113,8 @@ await write(vault, "raiseAlarm", [watcher, subject, 1, seq, publicKey, signature
 ```
 
 `_onAlarm` lets the contract react too. `ExitGovernor` uses it to demand a batch's data when a watcher reports it unreadable (SPEC section 12).
+
+A claim can also be undone by the contract itself, when what caused it turns out to be false. `_voidClaim` stops paying one claim at once; `_isVoid` lets the queue void a claim when it reaches it, for a cause that covers many claims. Either way the unpaid part stays in the escrow and the queue emits `ClaimVoided`. `ExitGovernor` voids the claim of a payout convicted as a lie, and, through `_isVoid`, every exit claim from batches a conviction dropped (SPEC sections 11 and 13).
 
 ## Adding your own rule to the rollup
 
