@@ -226,6 +226,12 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     log(`attested batch ${h.index}: block ${r.blockNumber}, tx ${r.transactionHash}`);
   };
 
+  /** The contract keeps its convictions private, so a conviction is read from its event. */
+  const convictedOnChain = async (b: bigint, from: bigint) => {
+    const logs = await getLogs(d.rollup, from, await publicClient.getBlockNumber({ cacheTime: 0 }));
+    return parseEventLogs({ abi: exitGovernorAbi, logs, eventName: "BatchConvicted" }).some((e) => e.args.index === b);
+  };
+
   const verify = async (header: BatchHeader, signer: Address, salt: Hex, plaintext: Hex, block: bigint, convicted = false) => {
     const b = header.index;
     const entries = await inboxRange(d.rollup, header.inboxStart, header.inboxEnd);
@@ -249,6 +255,8 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     wrong.set(b, { header, signer, salt, plaintext, block });
     // A wrong batch that is already final is convicted rather than dropped (SPEC section 11).
     const final = (await read(d.rollup, "isFinal", [b])) as boolean;
+    // Catching up on history, its BatchConvicted event may still be ahead; the handler follows it from there.
+    if (final && (await convictedOnChain(b, block))) return log(`batch ${b} was already convicted`);
     // Watchers after the first wait their turn, so two do not send the same proof and one revert.
     await stagger(STAGGER_MS / 2);
     if (!(await stillLive(header))) return log(`batch ${b} was rejected on another watcher's proof`);
