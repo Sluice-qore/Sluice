@@ -356,6 +356,9 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
 
   /** Claims final payouts, pays the queue, and runs the escape hatch. Everything here is open to anyone. */
   const keeper = async () => {
+    // Claims and payments are open to all; watchtowers after the first wait their turn, so the
+    // first one's transaction lands and the others' simulations see it and send nothing.
+    await stagger(STAGGER_MS / 2);
     for (const [key, p] of payouts) {
       if (!((await read(d.rollup, "isFinal", [p.batch])) as boolean)) continue;
       // Only a batch a second bonded operator vouched for pays out, until the hatch opens (SPEC section 13).
