@@ -545,6 +545,8 @@ The signature must verify under the account's registered ML-DSA-87 key, and `exp
 
 `maxTxsPerBatch` is 32 because the public RPC caps `eth_call` and `eth_estimateGas` at 5,000,000 gas (`evidence/2026-11-20-rpc-gas-cap.txt`), a batch must be simulated before it is sent, and a full batch of 32 and its data challenge each stay under 4,000,000 (`contracts/test/Gas.t.sol`).
 
+Size limits a batch before gas does. The public RPC refuses any request over 128 KiB, about 65,400 bytes of calldata (EVIDENCE row 92), and each user transaction carries its 4,627-byte ML-DSA-87 signature in the sealed data: with five recipients, a batch holds nine signed transfers in 62,788 bytes. The reference sequencer drafts every batch under 64,000 bytes of calldata. Inbox steps carry no signature, since the contract supplies the entry itself, so a full batch of 32 inbox entries, which rule 7 of section 9 can require, comes to about 33,500 bytes: 544 bytes of plaintext a step on the same base.
+
 ## 21. Not covered in version 5
 
 - Hiding payments from the operators and the readers. That needs zero-knowledge proofs, and the practical one on this chain, Groth16, is not post-quantum.

@@ -1,5 +1,5 @@
 // One command for a reviewer, with no keys: runs the test suites, then reads the live chain to check
-// the version 4 deployments, the receipts in evidence/, and every transaction EVIDENCE.md cites.
+// the version 5 deployments, the receipts in evidence/, and every transaction EVIDENCE.md cites.
 // Ends in PASS or FAIL. Usage: pnpm judge [--no-tests]
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -70,8 +70,9 @@ async function deployment(name: string) {
     read<bigint>(d.rollup, "batchCount"),
     read<bigint>(d.rollup, "headInboxEnd"),
   ]);
-  const bond = await readOps<bigint>(ops, "bondOf", [active]);
-  check("the active sequencer is bonded", bond >= minBond, `${active}, era ${era}, bond ${bond} of at least ${minBond} wei`);
+  const [bond, hatchOpen] = await Promise.all([readOps<bigint>(ops, "bondOf", [active]), read<boolean>(d.rollup, "hatchOpen")]);
+  if (hatchOpen) check("the escape hatch is open, so no sequencer needs a bond", true, `the last was ${active}, era ${era}`);
+  else check("the active sequencer is bonded", bond >= minBond, `${active}, era ${era}, bond ${bond} of at least ${minBond} wei`);
 
   let deposited = 0n;
   for (let i = 0n; i < inboxEnd; i++) {
@@ -106,7 +107,9 @@ async function drillHistory(d: Deployment) {
   check("a wrong batch was proven wrong and dropped", events.some((e) => e.eventName === "BatchRejected"));
   check("a final wrong batch was convicted", events.some((e) => e.eventName === "BatchConvicted"));
   check("a reader demanded data it could not open", events.some((e) => e.eventName === "DataDemanded"));
-  check("a replaced operator withdrew its bond", opsEvents.some((e) => e.eventName === "BondWithdrawn"));
+  check("the hatch opened, and the last sequencer's bond funded its rewards", opsEvents.some((e) => e.eventName === "HatchPoolFunded"));
+  check("whoever queued a hatch exit was paid from that pool", opsEvents.some((e) => e.eventName === "HatchRewardPaid"));
+  check("an operator withdrew its bond once nothing it signed or vouched for could cost it", opsEvents.some((e) => e.eventName === "BondWithdrawn"));
 }
 
 async function receipts(deployments: Deployment[]) {
