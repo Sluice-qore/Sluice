@@ -39,7 +39,7 @@ const PROMISE_SECONDS = 120n;
 /**
  * The testnet RPC sits behind a filter that refuses any request over 128 KiB, which a signed
  * transaction reaches at about 65,400 bytes of calldata. Every user transaction carries its
- * 4,627-byte ML-DSA-87 signature in the sealed data, so a batch stops here before maxTxsPerBatch.
+ * 4,627-byte ML-DSA-87 signature in the sealed data, so a batch stops here before maxTxsPerBatch (EVIDENCE row 92).
  */
 const MAX_CALLDATA = 64_000;
 /**
