@@ -89,7 +89,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const payouts = new Map<string, Payout>();
   const claimedPayouts = new Map<string, Payout>();
   /** The batches this watchtower verified, to answer claims on promises they kept. */
-  const verified = new Map<bigint, { header: BatchHeader; plaintext: Hex }>();
+  const verified = new Map<bigint, { header: BatchHeader; plaintext: Hex; signer: Address }>();
   const court = ((await read(d.rollup, "promiseCourt")) as Address).toLowerCase() as Address;
   let fromBlock = BigInt(d.deployBlock);
 
@@ -232,7 +232,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     if (v.kind === "ok") {
       state = v.next;
       snapshots.set(b, state.clone());
-      verified.set(b, { header, plaintext });
+      verified.set(b, { header, plaintext, signer });
       next = b + 1n;
       for (const p of v.payouts) payouts.set(`${b}:${p.opening.index}`, { batch: b, from: p.from, opening: p.opening });
       log(`batch ${b} verified: ${header.txCount} transitions, ${v.payouts.length} payouts, supply ${formatEther(header.supply)} QOR, exited ${formatEther(header.exited)} QOR`);
@@ -338,10 +338,20 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       claimedPayouts.set(key, p);
       payouts.delete(key);
     }
+    await vouchBehind();
     await rejectUnrevealed();
     await keepFrozen();
     await hatch();
     await payQueue();
+  };
+
+  /**
+   * Vouches go in order, so a batch nobody vouched for when it arrived, say while this watcher's
+   * bond was short, would hold back every later one. Vouch for the oldest one this watchtower verified.
+   */
+  const vouchBehind = async () => {
+    const v = verified.get((await read(d.rollup, "attestedCount")) as bigint);
+    if (v) await attest(v.header, v.signer);
   };
 
   /** While stuck behind a convicted state lie, renew the freeze before it runs out. */
