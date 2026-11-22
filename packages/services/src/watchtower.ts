@@ -88,6 +88,8 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   const demanded = new Map<bigint, bigint>();
   const payouts = new Map<string, Payout>();
   const claimedPayouts = new Map<string, Payout>();
+  /** Each exit claim's batch and position, to tell an honest claim from one a lying batch queued. */
+  const exitClaims = new Map<bigint, { batch: bigint; key: string }>();
   /** The batches this watchtower verified, to answer claims on promises they kept. */
   const verified = new Map<bigint, { header: BatchHeader; plaintext: Hex; signer: Address }>();
   const court = ((await read(d.rollup, "promiseCourt")) as Address).toLowerCase() as Address;
@@ -317,6 +319,7 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     }
     if (ev.eventName === "ExitClaimed") {
       const key = `${a.batchIndex}:${a.position}`;
+      exitClaims.set(a.claimId as bigint, { batch: a.batchIndex as bigint, key });
       const p = payouts.get(key);
       if (p) {
         claimedPayouts.set(key, p);
@@ -401,20 +404,42 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
   };
 
   /**
+   * How many claims from the head of the queue this watchtower will pay: up to the first exit claim
+   * it cannot account for. Such a claim, from a batch it replayed, pays what the batch does not
+   * honestly record, so it raises an alarm instead and the watchers can veto it.
+   */
+  const payableSteps = async (): Promise<bigint> => {
+    const [head, count] = (await Promise.all([read(d.rollup, "queueHead"), read(d.rollup, "claimCount")])) as [bigint, bigint];
+    let steps = 0n;
+    for (let i = head; i < count && steps < 16n; i++, steps++) {
+      const exit = exitClaims.get(i);
+      if (!exit || claimedPayouts.has(exit.key)) continue;
+      const [, vetoed] = (await read(d.rollup, "claims", [i])) as readonly [Address, boolean, bigint, bigint];
+      if (vetoed) continue;
+      if (exit.batch < next) await alarm(exit.batch, REASON_INVARIANT, `claim ${i} pays what batch ${exit.batch} does not honestly record`);
+      break;
+    }
+    return steps;
+  };
+
+  /**
    * Pays queued exits from the budget: a nearly full bucket, or whatever empties the queue. Smaller
-   * payouts only spend gas, and processQueue does not revert when there is nothing to pay.
+   * payouts only spend gas, and processQueue does not revert when there is nothing to pay. Never
+   * past a claim this watchtower cannot account for.
    */
   const payQueue = async () => {
     if (BigInt(Math.floor(Date.now() / 1000)) < ((await read(d.rollup, "frozenUntil")) as bigint)) return;
+    const steps = await payableSteps();
+    if (steps === 0n) return;
     const worthIt = async () => {
       const [{ result }, [available, capacity]] = await Promise.all([
-        publicClient.simulateContract({ address: d.rollup, abi: exitGovernorAbi, functionName: "processQueue", args: [16n], account: me.evm }),
+        publicClient.simulateContract({ address: d.rollup, abi: exitGovernorAbi, functionName: "processQueue", args: [steps], account: me.evm }),
         read(d.rollup, "budgetNow") as Promise<readonly [bigint, bigint, bigint]>,
       ]);
       return result > 0n && (result < available || available * 20n >= capacity * 19n);
     };
     if (!(await worthIt())) return;
-    const r = await send(async () => ((await worthIt()) ? write(me, d.rollup, "processQueue", [16n]) : null));
+    const r = await send(async () => ((await worthIt()) ? write(me, d.rollup, "processQueue", [steps]) : null));
     if (!r) return;
     const paid = parseEventLogs({ abi: exitGovernorAbi, logs: r.logs, eventName: "ExitPaid" }).reduce((sum, e) => sum + e.args.amount, 0n);
     log(`paid ${formatEther(paid)} QOR of queued exits: tx ${r.transactionHash}`);
