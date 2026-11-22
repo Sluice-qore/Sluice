@@ -193,7 +193,8 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
   /**
    * A promise counts the transactions ahead of this one in the pool: each batch takes at most
    * transfersPerBatch of them, one batch per tick, and one more batch is allowed for a tick
-   * already under way or deposits that take room first.
+   * already under way or deposits that take room first. A tick that sends a batch takes up to
+   * twice the interval (11 to 19 s measured against 10 s), so each batch ahead adds two.
    */
   async function promise(tx: UserTx) {
     const bond = (await readOps(ops, "bondOf", [me.evm])) as bigint;
@@ -204,7 +205,7 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
       to: tx.to,
       amount: tx.amount,
       batch: ledger.next + 1n + ahead,
-      by: nowSeconds() + PROMISE_SECONDS + (ahead * BigInt(intervalMs)) / 1000n,
+      by: nowSeconds() + PROMISE_SECONDS + (2n * ahead * BigInt(intervalMs)) / 1000n,
     };
     promised.set(p.txHash, p);
     const text = promiseText(d.rollup, me.evm, p.txHash, p.to, p.amount, p.batch, p.by);
