@@ -108,7 +108,7 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   attest <signer> <batch>         vouch for a batch (a watcher or the auditor)
   claim <batch> <index> [--drill] queue a final payout (the watchtowers do this themselves); --drill takes
                                   the opening from a drill's record, as the cheating operator would
-  process [steps]                 pay queued claims from the budget
+  process [steps] [payer]         pay queued claims from the budget, from the sequencer's account or another
   bond <payer> <operator> <QOR>   add to an operator's bond
   takeover <operator>             take over as sequencer, once the active one is silent or unbonded
   withdraw-bond <operator>        pay a replaced operator its bond, once nothing it signed can cost it
@@ -413,7 +413,7 @@ async function main(argv: string[]) {
       return;
     }
     case "process": {
-      const r = await write(await loadActor("sequencer"), loadDeployment().rollup, "processQueue", [BigInt(args[0] ?? 10)]);
+      const r = await write(await loadActor(args[1] ?? "sequencer"), loadDeployment().rollup, "processQueue", [BigInt(args[0] ?? 10)]);
       console.log(`processed: ${r.transactionHash}`);
       return;
     }
