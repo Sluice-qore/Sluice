@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {Adjudicator} from "../../src/Adjudicator.sol";
 import {ExitGovernor} from "../../src/ExitGovernor.sol";
+import {Operators} from "../../src/Operators.sol";
 import {
     AccountProof, Batch, BatchHeader, Opening, PlainTransition, Policy, StateOpening, TxBody
 } from "../../src/Types.sol";
@@ -104,12 +105,17 @@ abstract contract Harness is Test {
     uint64 constant ANSWER_WINDOW = 3600;
     uint64 constant TAKEOVER_DELAY = 1800;
 
+    uint256 constant BOND = 10 ether;
+
     ExitGovernor gov;
+    Operators ops;
     Adjudicator adjudicator;
     address seq = makeAddr("sequencer");
     address w1 = makeAddr("watcher1");
     address w2 = makeAddr("watcher2");
+    /// The two readers: they read every batch and may demand data, nothing more.
     address auditor = makeAddr("auditor");
+    address reader = makeAddr("reader");
     address alice = makeAddr("alice");
     address bob = makeAddr("bob");
     address carol = makeAddr("carol");
@@ -129,13 +135,26 @@ abstract contract Harness is Test {
     function setUp() public virtual {
         vm.etch(VERIFY, address(new MockPqcVerify()).code);
         vm.etch(KEY_STATUS, address(new MockPqcKeyStatus()).code);
-        address[8] memory actors = [seq, w1, w2, auditor, alice, bob, carol, challenger];
+        address[9] memory actors = [seq, w1, w2, auditor, reader, alice, bob, carol, challenger];
         for (uint256 i; i < actors.length; ++i) {
             _register(actors[i]);
             vm.deal(actors[i], 1_000 ether);
         }
         adjudicator = new Adjudicator();
-        gov = new ExitGovernor{value: 10 ether}(config());
+        deploy(config());
+    }
+
+    /// Deploys with the first sequencer bonded, and both watchers bonded so they can vouch.
+    function deploy(ExitGovernor.Config memory c) internal {
+        gov = new ExitGovernor{value: BOND}(c);
+        ops = gov.operators();
+        ops.postBond{value: BOND}(w1);
+        ops.postBond{value: BOND}(w2);
+    }
+
+    function readers() internal view returns (address[] memory rs) {
+        rs = new address[](2);
+        (rs[0], rs[1]) = (auditor, reader);
     }
 
     function config() internal view returns (ExitGovernor.Config memory c) {
@@ -143,7 +162,7 @@ abstract contract Harness is Test {
             chainId: CHAIN_ID,
             sequencer: seq,
             watchers: sortedWatchers(),
-            auditor: auditor,
+            readers: readers(),
             adjudicator: adjudicator,
             resumeQuorum: 2,
             challengePeriod: 3600,
@@ -157,8 +176,9 @@ abstract contract Harness is Test {
             answerWindow: ANSWER_WINDOW,
             burstBps: 200,
             refillBpsPerHour: 2000,
+            bondBps: 0,
             budgetFloor: 10 ether,
-            minBond: 10 ether,
+            bondFloor: BOND,
             minDeposit: 1 ether,
             minExit: 0.1 ether,
             maxTxsPerBatch: MAX_TXS
@@ -561,11 +581,11 @@ abstract contract Harness is Test {
         (s[0], s[1], s[2]) = (a, b, c);
     }
 
-    // Watchers and the auditor
+    // Watchers and readers
 
     function attestAs(address signer, uint64 b) internal {
         Batch memory bt = gov.getBatch(b);
-        gov.attest(b, signer, pk(signer), sign(signer, Texts.attest(address(gov), signer, b, bt.postState, bt.dataHash)));
+        ops.attest(b, signer, pk(signer), sign(signer, Texts.attest(address(gov), signer, b, bt.postState, bt.dataHash)));
     }
 
     function alarm(address watcher, uint64 b, uint8 reason) internal {

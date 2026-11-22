@@ -20,7 +20,7 @@ import {Hashing} from "../src/lib/Hashing.sol";
 import {Policies} from "../src/lib/Policies.sol";
 import {Texts} from "../src/lib/Texts.sol";
 
-/// Rebuilds every value in vectors/core-v4.json (written by packages/core) with the Solidity
+/// Rebuilds every value in vectors/core-v5.json (written by packages/core) with the Solidity
 /// libraries, replays the same policy arithmetic, runs the Adjudicator's data check on a whole
 /// batch the library built, and checks that two fraud proofs the library built convince it.
 /// Regenerate with `pnpm vectors`.
@@ -37,7 +37,7 @@ contract VectorsTest is Test {
     Adjudicator adjudicator;
 
     function setUp() public {
-        json = vm.readFile("../vectors/core-v4.json");
+        json = vm.readFile("../vectors/core-v5.json");
         rollup = vm.parseJsonAddress(json, ".rollup");
         alice = vm.parseJsonAddress(json, ".alice");
         bob = vm.parseJsonAddress(json, ".bob");
@@ -136,6 +136,7 @@ contract VectorsTest is Test {
             vm.parseJsonString(json, ".texts.promise")
         );
         assertEq(string(Texts.takeover(rollup, bob, 3)), vm.parseJsonString(json, ".texts.takeover"));
+        assertEq(string(Texts.demand(rollup, carol, 12, keccak256("data"))), vm.parseJsonString(json, ".texts.demand"));
     }
 
     function test_hashes() public view {

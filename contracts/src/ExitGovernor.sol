@@ -2,10 +2,10 @@
 pragma solidity ^0.8.28;
 
 import {Adjudicator} from "./Adjudicator.sol";
+import {Operators} from "./Operators.sol";
 import {PromiseCourt} from "./PromiseCourt.sol";
 import {Governor} from "./governor/Governor.sol";
 import {Hashing} from "./lib/Hashing.sol";
-import {Texts} from "./lib/Texts.sol";
 import {
     AccountProof,
     Batch,
@@ -23,16 +23,17 @@ import {
 /// @notice A payments rollup bridge that cannot be drained faster than its watchers can react,
 /// whose ledger the public cannot read, and whose accounts a stolen key cannot empty. Batches need
 /// the active sequencer's ML-DSA-87 signature and books that balance against the deposits counted
-/// here; anyone can prove a wrong batch before it is final; exits are paid to any address from a
-/// budget sized to the escrow; users can force any signed transaction; if the sequencer stops, a
-/// bonded watcher takes its place; and if every operator stops, everyone leaves through the escape
-/// hatch. No admin key. See SPEC.md.
+/// here; anyone can prove a wrong batch, which drops it before it is final and convicts it after;
+/// exits are paid to any address from a budget sized to the escrow; users can force any signed
+/// transaction; a bonded watcher replaces a sequencer that stops; and if every operator stops,
+/// everyone leaves through the escape hatch. Bonds and takeovers live in Operators. No admin key.
+/// See SPEC.md.
 contract ExitGovernor is Governor {
     struct Config {
         string chainId;
         address sequencer;
         address[] watchers;
-        address auditor;
+        address[] readers;
         Adjudicator adjudicator;
         uint8 resumeQuorum;
         uint64 challengePeriod;
@@ -46,8 +47,9 @@ contract ExitGovernor is Governor {
         uint64 answerWindow;
         uint16 burstBps;
         uint16 refillBpsPerHour;
+        uint16 bondBps;
         uint256 budgetFloor;
-        uint256 minBond;
+        uint256 bondFloor;
         uint256 minDeposit;
         uint256 minExit;
         uint32 maxTxsPerBatch;
@@ -69,20 +71,21 @@ contract ExitGovernor is Governor {
     uint256 public constant UQOR = 1e12;
     uint64 private constant NONE = type(uint64).max;
 
-    address public immutable auditor;
     Adjudicator public immutable adjudicator;
+    Operators public immutable operators;
+    address public immutable promiseCourt;
     uint64 public immutable challengePeriod;
     uint64 public immutable slowPeriod;
     uint64 public immutable revealWindow;
     uint64 public immutable inclusionDelay;
-    uint64 public immutable takeoverDelay;
     uint64 public immutable hatchDelay;
     uint64 public immutable policyDelay;
-    address public immutable promiseCourt;
-    uint256 public immutable minBond;
     uint256 public immutable minDeposit;
     uint256 public immutable minExit;
     uint32 public immutable maxTxsPerBatch;
+
+    /// @notice Accounts that read every batch and deposit, and may demand data they cannot open.
+    mapping(address => bool) public isReader;
 
     Entry[] public inbox;
     mapping(uint256 => Batch) internal batches;
@@ -91,20 +94,8 @@ contract ExitGovernor is Governor {
     uint64 public attestedCount;
     /// @notice Lowest batch with an unanswered reveal; it and every later batch cannot finalize.
     uint64 public blockedFrom = NONE;
-
-    /// @notice The active sequencer: the one operator whose signature a batch needs.
-    address public sequencer;
-    /// @notice The first sequencer and every watcher.
-    mapping(address => bool) public isOperator;
-    mapping(address => uint256) public bondOf;
-    /// @notice When each operator was last replaced as the active sequencer.
-    mapping(address => uint64) public replacedAt;
-    /// @dev One more than the index of the last batch each operator signed; 0 if none.
-    mapping(address => uint64) internal lastSigned;
-    /// @notice The number of takeovers so far.
-    uint64 public era;
-    /// @notice When the active sequencer took over; its silence counts from then at the earliest.
-    uint64 public eraStart;
+    /// @dev Final batches proven wrong after the fact; each emitted BatchConvicted.
+    mapping(uint256 => bool) internal convicted;
 
     /// @notice Payouts already queued, keyed by (batch << 32) | position.
     mapping(uint256 => bool) public payoutClaimed;
@@ -116,9 +107,6 @@ contract ExitGovernor is Governor {
     mapping(address => bool) public hatchExited;
     mapping(uint256 => bool) public refunded;
 
-    event BondPosted(address indexed operator, address indexed from, uint256 amount, uint256 bond);
-    event BondWithdrawn(address indexed operator, uint256 amount);
-    event SequencerReplaced(uint64 indexed era, address indexed previous, address indexed operator, uint8 reason);
     event DepositQueued(
         uint64 indexed inboxIndex, address indexed depositor, uint256 amount, bytes32 commitment, bytes sealedOpening
     );
@@ -143,7 +131,9 @@ contract ExitGovernor is Governor {
     );
     event BatchAttested(uint64 indexed index, address indexed signer);
     event BatchRejected(uint64 indexed index, address indexed challenger, uint8 reason, uint256 slashed);
+    event BatchConvicted(uint64 indexed index, address indexed challenger, uint8 reason, uint256 slashed);
     event RevealDemanded(uint64 indexed index, uint64 deadline);
+    event DataDemanded(uint64 indexed index, address indexed reader);
     event PlaintextRevealed(uint64 indexed index, bytes32 salt);
     event ExitClaimed(uint256 indexed claimId, uint64 indexed batchIndex, uint32 position);
     event HatchOpened(uint64 batches, uint64 inboxEnd, bytes32 accountsRoot);
@@ -152,16 +142,15 @@ contract ExitGovernor is Governor {
     event PromisePaid(uint256 indexed claimId, address indexed to, uint256 amount);
 
     error BadAmount();
-    error BondTooLow(uint256 bond, uint256 minBond);
     error BadHeader();
     error Unbalanced(uint256 deposited, uint256 supply, uint256 exited);
     error InboxOverdue(uint64 inboxIndex);
     error NoSuchBatch(uint64 index);
-    error BatchIsFinal(uint64 index);
     error NotFinal(uint64 index);
-    error NotAttester(address account);
+    error NotReader(address account);
     error ProofMismatch();
     error AlreadyClaimed();
+    error AlreadyConvicted(uint64 index);
     error NoFraud();
     error PlaintextMismatch();
     error NoRevealPending(uint64 index);
@@ -171,9 +160,7 @@ contract ExitGovernor is Governor {
     error NoSuchEntry(uint64 inboxIndex);
     error BadKind(uint8 kind);
     error NotCourt();
-    error NotOperator(address account);
-    error TakeoverNotDue();
-    error BondLocked();
+    error NotOperators();
 
     constructor(Config memory c)
         payable
@@ -191,94 +178,42 @@ contract ExitGovernor is Governor {
         if (c.minDeposit == 0 || c.minDeposit % UQOR != 0 || c.minExit == 0 || c.minExit % UQOR != 0) {
             revert BadConfig();
         }
-        if (c.minBond == 0) revert BadConfig();
+        if (c.bondFloor == 0 || c.bondBps > 10_000 || c.readers.length > 16) revert BadConfig();
 
-        auditor = c.auditor;
         adjudicator = c.adjudicator;
         challengePeriod = c.challengePeriod;
         slowPeriod = c.slowPeriod;
         revealWindow = c.revealWindow;
         inclusionDelay = c.inclusionDelay;
-        takeoverDelay = c.takeoverDelay;
         hatchDelay = c.hatchDelay;
         policyDelay = c.policyDelay;
-        promiseCourt = address(new PromiseCourt(c.answerWindow));
-        minBond = c.minBond;
         minDeposit = c.minDeposit;
         minExit = c.minExit;
         maxTxsPerBatch = c.maxTxsPerBatch;
 
         _bindIfNeeded(c.sequencer);
-        if (c.auditor != address(0)) _bindIfNeeded(c.auditor);
-        sequencer = c.sequencer;
-        isOperator[c.sequencer] = true;
-        for (uint256 i; i < c.watchers.length; ++i) {
-            isOperator[c.watchers[i]] = true;
+        for (uint256 i; i < c.readers.length; ++i) {
+            address r = c.readers[i];
+            if (r == address(0) || isReader[r]) revert BadConfig();
+            _bindIfNeeded(r);
+            isReader[r] = true;
         }
-        if (msg.value > 0) {
-            bondOf[c.sequencer] = msg.value;
-            emit BondPosted(c.sequencer, msg.sender, msg.value, msg.value);
-        }
+        Operators ops = new Operators{value: msg.value}(
+            c.sequencer, c.watchers, c.bondFloor, c.bondBps, c.takeoverDelay, c.slowPeriod, msg.sender
+        );
+        operators = ops;
+        address court = address(new PromiseCourt(c.answerWindow, address(ops)));
+        promiseCourt = court;
+        ops.setCourt(court);
     }
 
-    /// @notice Add to an operator's bond. Anyone may pay.
-    function postBond(address operator) external payable {
-        if (msg.value == 0) revert BadAmount();
-        if (!isOperator[operator]) revert NotOperator(operator);
-        uint256 b = bondOf[operator] + msg.value;
-        bondOf[operator] = b;
-        emit BondPosted(operator, msg.sender, msg.value, b);
-    }
-
-    /// @notice Make another operator the active sequencer, when the active one has left an inbox
-    /// entry waiting for takeoverDelay or has lost its bond (SPEC.md section 17). Anyone may relay
-    /// the operator's signed takeover.
-    function takeOver(address operator, bytes calldata pubkey, bytes calldata signature) external {
-        if (hatchOpen) revert HatchIsOpen();
-        address previous = sequencer;
-        if (!isOperator[operator] || operator == previous) revert NotOperator(operator);
-        if (bondOf[operator] < minBond) revert BondTooLow(bondOf[operator], minBond);
-        uint8 reason = 2;
-        if (bondOf[previous] >= minBond) {
-            uint64 next = headInboxEnd();
-            if (next >= inbox.length) revert TakeoverNotDue();
-            uint64 since = inbox[next].time > eraStart ? inbox[next].time : eraStart;
-            if (block.timestamp < since + takeoverDelay) revert TakeoverNotDue();
-            reason = 1;
-        }
-        uint64 e = era;
-        _requireSigned(operator, pubkey, signature, Texts.takeover(address(this), operator, e));
-        replacedAt[previous] = uint64(block.timestamp);
-        sequencer = operator;
-        era = e + 1;
-        eraStart = uint64(block.timestamp);
-        emit SequencerReplaced(e + 1, previous, operator, reason);
-    }
-
-    /// @notice Pay an operator its bond once nothing it signed can still cost it: it was replaced
-    /// slowPeriod ago or more (or the hatch opened that long ago), every batch it signed is final or
-    /// gone, and no claim on its promises is open. Anyone may call it; the bond goes to the operator.
-    function withdrawBond(address operator) external nonReentrant {
-        uint64 since = replacedAt[operator];
-        if (operator == sequencer) {
-            if (!hatchOpen) revert BondLocked();
-            since = hatchOpenedAt;
-        }
-        uint64 last = lastSigned[operator];
-        if (
-            (since != 0 && block.timestamp < since + slowPeriod) || (last != 0 && last <= batchCount && !isFinal(last - 1))
-                || PromiseCourt(promiseCourt).openClaims(operator) != 0
-        ) revert BondLocked();
-        uint256 amount = bondOf[operator];
-        if (amount == 0) revert NothingToClaim();
-        bondOf[operator] = 0;
-        emit BondWithdrawn(operator, amount);
-        (bool ok,) = operator.call{value: amount, gas: 30_000}("");
-        if (!ok) owed[operator] += amount;
+    /// @notice QOR arrives here outside deposits only from bonds the operators contract gives up.
+    receive() external payable {
+        if (msg.sender != address(operators)) revert NotOperators();
     }
 
     /// @notice Deposit for the recipient a commitment names (SPEC.md section 7). The opening is
-    /// sealed to the operators; only the commitment is stored.
+    /// sealed to the operators and the readers; only the commitment is stored.
     function deposit(bytes32 commitment, bytes calldata sealedOpening) external payable {
         if (hatchOpen) revert HatchIsOpen();
         if (msg.value < minDeposit || msg.value % UQOR != 0) revert BadAmount();
@@ -315,7 +250,8 @@ contract ExitGovernor is Governor {
         emit ForcedTxQueued(index, from, kind, to, amount, nonce);
     }
 
-    /// @notice Anyone may relay a batch; the active sequencer's signature is what authorizes it.
+    /// @notice Anyone may relay a batch; the active sequencer's signature is what authorizes it, and
+    /// its bond must cover the escrow's share (Operators.minBond).
     function submitBatch(
         BatchHeader calldata h,
         bytes calldata pubkey,
@@ -323,8 +259,7 @@ contract ExitGovernor is Governor {
         bytes calldata sealedPayload
     ) external {
         if (hatchOpen) revert HatchIsOpen();
-        address signer = sequencer;
-        if (bondOf[signer] < minBond) revert BondTooLow(bondOf[signer], minBond);
+        address signer = operators.signBatch(h.index);
         uint64 start = headInboxEnd();
         if (
             h.index != batchCount || h.prevState != headState() || h.txCount == 0 || h.txCount > maxTxsPerBatch
@@ -369,7 +304,6 @@ contract ExitGovernor is Governor {
             signer: signer
         });
         batchCount = h.index + 1;
-        lastSigned[signer] = h.index + 1;
         emit BatchSubmitted(
             h.index,
             h.prevState,
@@ -388,23 +322,28 @@ contract ExitGovernor is Governor {
         );
     }
 
-    /// @notice A watcher or the auditor vouches that it opened and replayed the next batch. An
-    /// attested batch becomes final after challengePeriod instead of slowPeriod. Nobody vouches for
-    /// a batch it signed.
-    function attest(uint64 b, address signer, bytes calldata pubkey, bytes calldata signature) external {
-        if (hatchOpen) revert HatchIsOpen();
-        if (!isWatcher[signer] && (signer != auditor || signer == address(0))) revert NotAttester(signer);
-        if (b != attestedCount || b >= batchCount) revert NoSuchBatch(b);
-        Batch storage bt = batches[b];
-        if (signer == bt.signer) revert NotAttester(signer);
-        _requireKey(signer, pubkey);
-        if (!adjudicator.attestSigned(signingPrefix, address(this), signer, b, bt.postState, bt.dataHash, pubkey, signature))
-        {
-            revert BadSignature();
-        }
-        bt.attester = signer;
+    /// @notice Records a vouch for the next batch, which Operators.attest has checked: a bonded
+    /// operator's signature, from someone other than the batch's signer. An attested batch becomes
+    /// final after challengePeriod instead of slowPeriod. Only the operators contract.
+    function recordAttest(uint64 b, address signer) external {
+        if (msg.sender != address(operators)) revert NotOperators();
+        if (hatchOpen || b != attestedCount || b >= batchCount) revert NoSuchBatch(b);
+        batches[b].attester = signer;
         attestedCount = b + 1;
         emit BatchAttested(b, signer);
+    }
+
+    /// @notice A reader that cannot open a batch demands its data. Unlike a watcher's alarm, it does
+    /// not freeze payouts. Anyone may relay it.
+    function demandReveal(uint64 b, address reader, bytes calldata pubkey, bytes calldata signature) external {
+        if (!isReader[reader]) revert NotReader(reader);
+        if (b >= batchCount) revert NoSuchBatch(b);
+        _requireKey(reader, pubkey);
+        if (!adjudicator.demandSigned(signingPrefix, address(this), reader, b, batches[b].dataHash, pubkey, signature)) {
+            revert BadSignature();
+        }
+        emit DataDemanded(b, reader);
+        _demand(b);
     }
 
     /// @notice Prove one transition wrong. See Adjudicator.checkTransition for the arguments.
@@ -418,7 +357,7 @@ contract ExitGovernor is Governor {
         AccountProof calldata second,
         bytes calldata pubkey
     ) external nonReentrant {
-        Batch storage bt = _challengeable(b);
+        Batch storage bt = _live(b);
         InboxView memory entry;
         if (txb.inboxIndex < inbox.length) {
             Entry storage e = inbox[txb.inboxIndex];
@@ -432,13 +371,13 @@ contract ExitGovernor is Governor {
 
     /// @notice Prove the transitions do not chain from prevState to postState, or that a leaf is empty.
     function challengeLink(uint64 b, uint8 kind, Opening calldata x, Opening calldata y) external nonReentrant {
-        Batch storage bt = _challengeable(b);
+        Batch storage bt = _live(b);
         _settle(b, adjudicator.checkLink(_view(b, bt), kind, x, y));
     }
 
     /// @notice Prove that the batch's committed plaintext does not rebuild its transitions.
     function challengeData(uint64 b, bytes32 salt, bytes calldata plaintext) external nonReentrant {
-        Batch storage bt = _challengeable(b);
+        Batch storage bt = _live(b);
         if (keccak256(abi.encodePacked("EG.plain.v3", salt, plaintext)) != bt.plaintextHash) revert PlaintextMismatch();
         _settle(b, adjudicator.checkData(address(this), _view(b, bt), plaintext));
     }
@@ -475,7 +414,8 @@ contract ExitGovernor is Governor {
     }
 
     /// @notice Close the rollup when no operator has taken an inbox entry for hatchDelay and every
-    /// live batch is final. Anyone may call it.
+    /// live batch is final. The last sequencer's bond then pays for carrying the accounts out.
+    /// Anyone may call it.
     function openHatch() external {
         if (hatchOpen) revert HatchIsOpen();
         uint64 next = headInboxEnd();
@@ -486,11 +426,13 @@ contract ExitGovernor is Governor {
         hatchInboxEnd = next;
         bytes32 root = batchCount == 0 ? bytes32(0) : batches[batchCount - 1].accountsRoot;
         hatchRoot = root;
+        operators.closeOut();
         emit HatchOpened(batchCount, next, root);
     }
 
     /// @notice Queue an account's whole balance in the hatch state, paid to the account itself. Its
-    /// policy does not apply: the money can only go to the account's own address.
+    /// policy does not apply: the money can only go to the account's own address. The caller is
+    /// paid from the hatch pool.
     function hatchExit(AccountProof calldata p) external returns (uint256 claimId) {
         if (!hatchOpen) revert HatchNotOpen();
         if (hatchExited[p.account] || p.balance == 0) revert NothingToClaim();
@@ -498,9 +440,11 @@ contract ExitGovernor is Governor {
         hatchExited[p.account] = true;
         claimId = _queuePayout(p.account, p.balance);
         emit HatchExitQueued(claimId, p.account);
+        operators.rewardHatch(msg.sender);
     }
 
-    /// @notice Queue the refund of a deposit no batch consumed before the hatch opened.
+    /// @notice Queue the refund of a deposit no batch consumed before the hatch opened. The caller
+    /// is paid from the hatch pool.
     function refundDeposit(uint64 k) external returns (uint256 claimId) {
         if (!hatchOpen) revert HatchNotOpen();
         if (k < hatchInboxEnd || k >= inbox.length) revert NoSuchEntry(k);
@@ -509,15 +453,14 @@ contract ExitGovernor is Governor {
         refunded[k] = true;
         claimId = _queuePayout(e.account, e.amount);
         emit DepositRefunded(claimId, k);
+        operators.rewardHatch(msg.sender);
     }
 
     /// @notice Pay a broken promise from its signer's bond, through the queue. Only the promise court.
     function payPromise(address operator, address to, uint256 amount) external returns (uint256 claimId, uint256 paid) {
         if (msg.sender != promiseCourt) revert NotCourt();
-        uint256 b = bondOf[operator];
-        paid = amount < b ? amount : b;
+        paid = operators.take(operator, amount);
         if (paid == 0) return (0, 0);
-        bondOf[operator] = b - paid;
         _addToEscrow(paid);
         claimId = _queuePayout(to, paid);
         emit PromisePaid(claimId, to, paid);
@@ -529,16 +472,6 @@ contract ExitGovernor is Governor {
 
     function headInboxEnd() public view returns (uint64) {
         return batchCount == 0 ? 0 : batches[batchCount - 1].inboxEnd;
-    }
-
-    function _headTime() internal view returns (uint64) {
-        return batchCount == 0 ? 0 : batches[batchCount - 1].time;
-    }
-
-    function _headTotals() internal view returns (uint256 supply, uint256 exited) {
-        if (batchCount == 0) return (0, 0);
-        Batch storage bt = batches[batchCount - 1];
-        return (bt.supply, bt.exited);
     }
 
     function isFinal(uint64 b) public view returns (bool) {
@@ -556,9 +489,24 @@ contract ExitGovernor is Governor {
         return inbox.length;
     }
 
+    function _headTime() internal view returns (uint64) {
+        return batchCount == 0 ? 0 : batches[batchCount - 1].time;
+    }
+
+    function _headTotals() internal view returns (uint256 supply, uint256 exited) {
+        if (batchCount == 0) return (0, 0);
+        Batch storage bt = batches[batchCount - 1];
+        return (bt.supply, bt.exited);
+    }
+
     /// @dev An alarm about unreadable data demands a reveal, unless someone has vouched for the batch.
     function _onAlarm(uint64 b, uint8 reason) internal override {
-        if (reason != REASON_DATA_UNAVAILABLE || b >= batchCount || b < attestedCount || isFinal(b)) return;
+        if (reason == REASON_DATA_UNAVAILABLE && b < batchCount) _demand(b);
+    }
+
+    /// @dev Starts a reveal obligation on a batch nobody vouched for that is not final, once.
+    function _demand(uint64 b) internal {
+        if (b < attestedCount || isFinal(b)) return;
         Batch storage bt = batches[b];
         if (bt.revealDeadline != 0) return;
         uint64 deadline = uint64(block.timestamp) + revealWindow;
@@ -567,9 +515,8 @@ contract ExitGovernor is Governor {
         emit RevealDemanded(b, deadline);
     }
 
-    function _challengeable(uint64 b) internal view returns (Batch storage) {
+    function _live(uint64 b) internal view returns (Batch storage) {
         if (b >= batchCount) revert NoSuchBatch(b);
-        if (isFinal(b)) revert BatchIsFinal(b);
         return batches[b];
     }
 
@@ -578,9 +525,11 @@ contract ExitGovernor is Governor {
         return BatchView(prev, bt.postState, bt.transitionsRoot, bt.txCount, bt.inboxStart, bt.inboxEnd, bt.time);
     }
 
+    /// @dev Drops a wrong batch that is not final; convicts one that is.
     function _settle(uint64 b, uint8 fraud) internal {
         if (fraud == Fraud.NONE) revert NoFraud();
-        _reject(b, fraud);
+        if (isFinal(b)) _convict(b, fraud);
+        else _reject(b, fraud);
     }
 
     function _nextPendingReveal(uint64 from) internal view returns (uint64) {
@@ -591,18 +540,33 @@ contract ExitGovernor is Governor {
         return NONE;
     }
 
-    /// @dev Drops batch b and every later batch, and slashes the whole bond of b's signer: half to
-    /// the challenger, half into the escrow.
+    /// @dev Drops batch b and every later batch, and slashes the bonds of b's signer and voucher.
     function _reject(uint64 b, uint8 reason) internal {
-        address signer = batches[b].signer;
+        Batch storage bt = batches[b];
+        uint256 slashed = operators.slash(bt.signer, bt.attester);
         batchCount = b;
         if (blockedFrom >= b) blockedFrom = NONE;
         if (attestedCount > b) attestedCount = b;
-        uint256 slashed = bondOf[signer];
-        bondOf[signer] = 0;
+        emit BatchRejected(b, msg.sender, reason, slashed);
+        _share(slashed);
+    }
+
+    /// @dev A final batch proven wrong stays, since later batches build on it and may be paid out,
+    /// but its signer and voucher are slashed and payouts freeze so the watchers can veto its claims.
+    function _convict(uint64 b, uint8 reason) internal {
+        if (convicted[b]) revert AlreadyConvicted(b);
+        convicted[b] = true;
+        Batch storage bt = batches[b];
+        uint256 slashed = operators.slash(bt.signer, bt.attester);
+        _freeze();
+        emit BatchConvicted(b, msg.sender, reason, slashed);
+        _share(slashed);
+    }
+
+    /// @dev Half of a slashed amount to the challenger, half into the escrow.
+    function _share(uint256 slashed) internal {
         uint256 reward = slashed / 2;
         _addToEscrow(slashed - reward);
-        emit BatchRejected(b, msg.sender, reason, slashed);
         if (reward > 0) {
             (bool ok,) = msg.sender.call{value: reward, gas: 30_000}("");
             if (!ok) owed[msg.sender] += reward;

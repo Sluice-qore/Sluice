@@ -8,12 +8,15 @@ import {Batch, Opening} from "./Types.sol";
 
 /// @notice What the court needs from the governor that creates it.
 interface IPromiseGovernor {
-    function isOperator(address account) external view returns (bool);
     function keyHash(address account) external view returns (bytes32);
     function signingPrefix() external view returns (bytes memory);
     function adjudicator() external view returns (Adjudicator);
     function getBatch(uint64 b) external view returns (Batch memory);
     function payPromise(address operator, address to, uint256 amount) external returns (uint256 claimId, uint256 paid);
+}
+
+interface IOperatorSet {
+    function isOperator(address account) external view returns (bool);
 }
 
 /// @title PromiseCourt
@@ -38,6 +41,7 @@ contract PromiseCourt {
     uint8 internal constant PAID = 3;
 
     IPromiseGovernor public immutable governor;
+    IOperatorSet public immutable operators;
     uint64 public immutable answerWindow;
 
     mapping(bytes32 => Claim) public claims;
@@ -66,8 +70,9 @@ contract PromiseCourt {
     error NotOpen();
     error NotKept();
 
-    constructor(uint64 window) {
+    constructor(uint64 window, address operatorSet) {
         governor = IPromiseGovernor(msg.sender);
+        operators = IOperatorSet(operatorSet);
         answerWindow = window;
     }
 
@@ -91,7 +96,7 @@ contract PromiseCourt {
         bytes calldata signature
     ) external returns (bytes32 id) {
         if (block.timestamp <= by) revert TooEarly(by);
-        if (to == address(0) || amount == 0 || !governor.isOperator(sequencer)) revert BadPromise();
+        if (to == address(0) || amount == 0 || !operators.isOperator(sequencer)) revert BadPromise();
         id = promiseId(sequencer, txHash, to, amount, batchIndex, by);
         if (claims[id].status != 0) revert AlreadyClaimed();
         if (keccak256(pubkey) != governor.keyHash(sequencer)) revert WrongKey();

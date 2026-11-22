@@ -36,7 +36,7 @@ It ends in `PASS` or `FAIL`, in about half a minute after the tests. `pnpm judge
 
 1. [README.md](README.md): what it does, what has run, the limits.
 2. [EVIDENCE.md](EVIDENCE.md): one row per claim, with its transaction. The drills are the interesting rows: lying batches signed with the real sequencer key and caught within seconds (rows 38 to 42, 62, 74), a sequencer stopped and replaced (row 71), and the bugs we found live and fixed (rows 40 and 70).
-3. [SPEC.md](SPEC.md): the protocol both the contracts and the TypeScript library implement; `vectors/core-v4.json` keeps them in step.
+3. [SPEC.md](SPEC.md): the protocol both the contracts and the TypeScript library implement; `vectors/core-v5.json` keeps them in step.
 4. [THREAT_MODEL.md](THREAT_MODEL.md): who is trusted for what, every attack we know of and what it achieves, and the loss bounds.
 5. [docs/GOVERNOR.md](docs/GOVERNOR.md): the governor as a library for other contracts, and how to add a rule of your own, with its fraud proof.
 

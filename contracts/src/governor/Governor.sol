@@ -157,12 +157,17 @@ abstract contract Governor is PQKeys {
         _requireSigned(watcher, pubkey, signature, Texts.alarm(address(this), watcher, subject, reason, seq));
 
         alarmSeq[watcher] = seq + 1;
-        uint64 count = freezeCount + 1;
+        uint64 count = _freeze();
+        _onAlarm(subject, reason);
+        emit AlarmRaised(watcher, seq, subject, reason, frozenUntil, count);
+    }
+
+    /// @dev Freezes payouts for freezeDuration from now, or keeps a longer freeze, and counts it.
+    function _freeze() internal returns (uint64 count) {
+        count = freezeCount + 1;
         freezeCount = count;
         uint64 until = uint64(block.timestamp) + freezeDuration;
         if (until > frozenUntil) frozenUntil = until;
-        _onAlarm(subject, reason);
-        emit AlarmRaised(watcher, seq, subject, reason, frozenUntil, count);
     }
 
     /// @notice A quorum of watchers ends the current freeze. Signatures name the freeze count,

@@ -1,23 +1,37 @@
-# Exit Governor: protocol specification, version 4
+# Exit Governor: protocol specification, version 5
 
-Status: draft, 21 Nov 2026. The contracts (`contracts/src`) and the TypeScript library (`packages/core`) both implement this file. Shared test vectors in `vectors/` keep them from drifting. Version 3 is specified in [SPEC-v3.md](SPEC-v3.md), version 2 in [SPEC-v2.md](SPEC-v2.md) and version 1 in [SPEC-v1.md](SPEC-v1.md).
+Status: draft, 21 Nov 2026. The contracts (`contracts/src`) and the TypeScript library (`packages/core`) both implement this file. Shared test vectors in `vectors/` keep them from drifting. Version 4 is specified in [SPEC-v4.md](SPEC-v4.md), version 3 in [SPEC-v3.md](SPEC-v3.md), version 2 in [SPEC-v2.md](SPEC-v2.md) and version 1 in [SPEC-v1.md](SPEC-v1.md).
 
 ## 1. What it is
 
-A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react, whose ledger the public cannot read, and whose accounts a stolen key cannot empty. Execution happens off chain. An EVM contract on QoreChain, `ExitGovernor`, holds the escrow and settles batches. It hands fraud checks to a stateless `Adjudicator` contract and promise disputes to a `PromiseCourt` contract it creates.
+A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react, whose ledger the public cannot read, and whose accounts a stolen key cannot empty. Execution happens off chain. An EVM contract on QoreChain, `ExitGovernor`, holds the escrow and settles batches. It hands fraud checks to a stateless `Adjudicator` contract, and creates two more: `Operators`, which holds the operators' bonds and decides takeovers, and `PromiseCourt`, which settles promise disputes.
 
 - It accepts a batch only with a valid ML-DSA-87 signature from the active sequencer, and only if the batch's totals balance against the deposits the contract counted itself.
-- It lets anyone prove a wrong batch while the batch is not final. A batch that a watcher or the auditor has vouched for becomes final after an hour; one that nobody has vouched for waits a day.
+- It lets anyone prove a wrong batch: before it is final, which drops it, or after, which convicts it. A batch that a bonded operator has vouched for becomes final after an hour; one that nobody has vouched for waits a day.
 - It pays exits to any address, first come, first served, through a budget sized to the escrow. A claim shows the destination and the amount, never the account that paid.
 - It lets watchers freeze payouts with ML-DSA-87-signed alarms.
 - It lets users force any signed transaction past a sequencer that ignores them. If the sequencer stops, a bonded watcher takes its place and the rollup carries on; if every operator stops, everyone leaves through an escape hatch.
 - It enforces each account's own rules: a spending cap per hour, a guardian who can freeze the account, and a delay on loosening either.
-- It accepts deposits whose recipient only the operators can read.
+- It accepts deposits whose recipient only the operators and the named readers can read, and lets a reader force out data it was not given.
+- It puts a stake behind every duty: a sequencer's bond, sized to the escrow it guards, answers for its batches even after they are final; a voucher's bond answers for what it vouched for; a silent sequencer pays the operator that replaces it; and a closed rollup pays whoever carries its accounts out.
 - It pays from a sequencer's bond when that sequencer breaks a signed promise to include a payment.
 
 There is no admin key. Every parameter is fixed at deployment.
 
-### Changes from version 3
+### Changes from version 4
+
+| Area | Version 4 | Version 5 |
+|---|---|---|
+| Bonds and takeovers | Inside `ExitGovernor` | In an `Operators` contract the governor creates (section 17) |
+| Vouching | Free, by a watcher or the auditor | Only by a bonded operator, whose bond is slashed with the signer's if the batch is proven wrong (section 10) |
+| A wrong batch that is final | Stands; nobody is punished | Can still be proven wrong: it stays, but its signer's and voucher's bonds are slashed and payouts freeze (section 11) |
+| Silence | Free | The replaced sequencer pays a fine to the operator that replaced it (section 17) |
+| Minimum bond | A fixed amount | The larger of a floor and a share of the escrow (section 17) |
+| The auditor | One account that reads everything | Any number of readers. A reader that cannot open a batch can demand its data (sections 2, 12) |
+| The hatch | Exits queued by anyone, unpaid | The last sequencer's bond pays a reward for each exit or refund queued (section 15) |
+| Batch size | 16 transactions | 32 |
+
+### Changes from version 3 to version 4
 
 | Area | Version 3 | Version 4 |
 |---|---|---|
@@ -47,8 +61,8 @@ There is no admin key. Every parameter is fixed at deployment.
 | Guardian | Any account a user names in its policy | Sign a freeze, an unfreeze, or the cancellation of a pending change for that user. It cannot spend the user's balance |
 | Operator | The first sequencer and every watcher, each with registered ML-DSA-87 and ML-KEM-1024 keys and its own bond in the contract | One operator is the active sequencer at a time. It signs batches and promises; anyone may relay its signed batch. Another operator may sign a takeover when the active one is silent or unbonded (section 17) |
 | Sequencer | The active operator | As above. At deployment, the account the deployment names |
-| Watcher | A fixed set of accounts with registered keys, each also an operator | Sign attestations, alarms (freeze), resumes and vetoes. Anyone may relay them. A watcher that is the active sequencer may still attest, but not its own batches (section 10) |
-| Auditor | One account with a registered ML-DSA-87 key and a published ML-KEM-1024 key | Reads the sealed batch data and deposits, and signs attestations. No other power |
+| Watcher | A fixed set of accounts with registered keys, each also an operator | Sign alarms (freeze), resumes and vetoes, and, while bonded, attestations. Anyone may relay them. Nobody attests a batch it signed (section 10) |
+| Reader | Any number of accounts named at deployment, each with a registered ML-DSA-87 key and a published ML-KEM-1024 key | Reads the sealed batch data and deposits, and demands the data of a batch it cannot open (section 12). It cannot vouch, freeze or move funds. With the operators, the readers are who can build exit proofs if the rollup closes (section 15) |
 | Challenger | Anyone | Send a fraud proof. Gets half of the slashed bond |
 | Relayer | Anyone | Relay any signed message, claim any final payout, pay the queue, claim or answer a promise |
 
@@ -76,7 +90,7 @@ The contract verifies with the `pqcVerify` precompile (`0x…0a01`). A call that
 
 The contract keeps `keyHash[account] = keccak256(pubkey)`. It snapshots the key the first time it binds the account, from the `pqcKeyStatus` precompile (`0x…0a02`). Binding requires `registered == true`, `algorithmId == 1` (ML-DSA-87), `possessionProven == true` and a 2,592-byte key. A binding never changes. Whoever needs a signature checked passes the public key in calldata, and the contract checks it against the bound hash.
 
-Binding happens in the constructor (the first sequencer, every watcher and the auditor), in `forceTx` (the signer), and in `bindKey(account)`, which anyone may call for any account. A deposit binds nobody, since that would name its recipient.
+Binding happens in the constructor (the first sequencer, every watcher and every reader), in `forceTx` (the signer), and in `bindKey(account)`, which anyone may call for any account. A deposit binds nobody, since that would name its recipient.
 
 ## 5. Rollup state
 
@@ -158,7 +172,7 @@ The contract appends two kinds of entry to one inbox. Each records the time it w
 commitment = keccak256(abi.encodePacked("EG.cm.v3", address recipient, bytes32 salt))
 ```
 
-The depositor seals `abi.encode(address recipient, bytes32 salt)` with QoreSeal (ML-KEM-1024, `mlkem` mode) to every operator and the auditor, with purpose `exitgov-deposit:<contract>`, and passes it as `sealedOpening`. The contract emits it and stores only the commitment. The public sees who deposited how much, not for whom. The recipient may be the depositor or anyone else.
+The depositor seals `abi.encode(address recipient, bytes32 salt)` with QoreSeal (ML-KEM-1024, `mlkem` mode) to every operator and every reader, with purpose `exitgov-deposit:<contract>`, and passes it as `sealedOpening`. The contract emits it and stores only the commitment. The public sees who deposited how much, not for whom. The recipient may be the depositor or anyone else.
 
 **A forced transaction** is the same signed transaction a user sends to the sequencer. If the sequencer ignores it, the user, a guardian, a watchtower or anyone else holding it can queue it on chain. The nonce stops it from running twice.
 
@@ -237,7 +251,7 @@ A batch that contains an invalid transition, a wrong total or a wrong payout is 
 
 The contract refuses a batch unless all of these hold:
 
-1. The active sequencer's bond is at least `minBond`, and the escape hatch is not open.
+1. The active sequencer's bond is at least `minBond()` (section 17), and the escape hatch is not open.
 2. `index` is the number of live batches, `prevState` is the head state, and `1 <= txCount <= maxTxsPerBatch`.
 3. `inboxStart` is the previous batch's `inboxEnd` (0 for the first), `inboxEnd` is at most the inbox length, and `inboxEnd - inboxStart <= txCount`.
 4. `time` is at least the previous batch's `time` and at most `block.timestamp`.
@@ -280,11 +294,11 @@ Transition 0 starts at `prevState`, each transition starts where the previous on
 ### Data
 
 - **Plaintext.** `abi.encode(PlainTransition[])`, where `PlainTransition = (uint8 kind, address from, address to, uint256 amount, uint64 nonce, bytes32 ref, uint64 inboxIndex, bytes signature, bytes32 salt, bytes32 blind, bytes32 accountsRoot, uint256 supply, uint256 exited, address payTo, uint256 payAmount)`. The last five fields are the state after the transition and its payout, so every leaf can be rebuilt from the plaintext alone. For an inbox transition, `kind` is 1 or 4, `inboxIndex` names the entry, and the user fields are empty; for a credited DEPOSIT, `to` is the recipient and `salt` opens the commitment. For a user transaction, `inboxIndex` and `salt` are 0.
-- **Sealed payload.** A QoreSeal envelope (ML-KEM-1024, `mlkem` mode) of `salt || plaintext`, to every watcher and the auditor, with purpose `exitgov-batch:<contract>:<index>`. It is passed as calldata to `submitBatch`. The contract stores only its hash.
+- **Sealed payload.** A QoreSeal envelope (ML-KEM-1024, `mlkem` mode) of `salt || plaintext`, to every operator and every reader, with purpose `exitgov-batch:<contract>:<index>`. It is passed as calldata to `submitBatch`. The contract stores only its hash.
 
 ## 10. Attestations and finality
 
-A watcher or the auditor that has opened a batch's sealed data and replayed it, finding every transition valid and the totals right, may sign:
+An operator whose bond is at least `minBond()`, having opened a batch's sealed data and replayed it, finding every transition valid and the totals right, may sign:
 
 ```
 exitgov:attest:v1
@@ -295,7 +309,7 @@ state:<bytes32 postState>
 data:<bytes32 dataHash>
 ```
 
-`attest(b, signer, pubkey, signature)` accepts it only for the next batch in order (`b == attestedCount`, `b` live), and only from a signer other than the batch's own. It sets `attestedCount = b + 1` and records the signer.
+`attest(b, signer, pubkey, signature)` accepts it only for the next batch in order (`b == attestedCount`, `b` live), only from a bonded operator, and only from a signer other than the batch's own. It sets `attestedCount = b + 1` and records the signer as the batch's voucher. Vouching is a stake: if the batch is proven wrong, before or after it is final, the voucher's bond is slashed with the signer's (section 11).
 
 Batch `b` is final when:
 
@@ -306,11 +320,18 @@ An attestation never skips the challenge window; it only keeps a batch from wait
 
 ## 11. Fraud proofs
 
-Anyone may challenge a live batch that is not final yet. A failed challenge reverts. An upheld challenge:
+Anyone may challenge a live batch. A failed challenge reverts. An upheld challenge against a batch that is **not final**:
 
 - deletes the batch and every later batch, and lowers `attestedCount` to the batch's index if it was higher;
-- slashes the whole bond of the batch's signer: half to the challenger, half added to the escrow. Later batches it drops are not slashed, whoever signed them;
+- slashes the whole bonds of the batch's signer and of its voucher, if it has one: half to the challenger, half added to the escrow. Later batches it drops are not slashed, whoever signed or vouched for them;
 - leaves the signer unable to submit until its bond is topped up. If the signer is the active sequencer, another operator may take over at once (section 17).
+
+An upheld challenge against a batch that **is final** convicts it instead:
+
+- the batch and every later batch stay. Later batches hold honest payments and exits that may already be paid, and dropping them could undo those or pay an exit twice;
+- the signer's and the voucher's bonds are slashed as above, so far as they are still held (section 17 says when a bond can leave);
+- payouts freeze for `freezeDuration`, as if a watcher had raised an alarm, so the watchers can veto any claim the lie queued (section 16);
+- a batch is convicted at most once, and the contract emits `BatchConvicted(index, challenger, reason, slashed)`.
 
 | Function | Proves |
 |---|---|
@@ -335,9 +356,21 @@ The challenger supplies two account proofs: the first against the pre-state's ac
 
 ## 12. Data availability
 
-Watchers decrypt each sealed payload. If a watcher cannot decrypt it, or the plaintext does not match the batch, it raises an alarm with reason `DATA_UNAVAILABLE`. That always freezes payouts (section 16).
+Watchers and readers decrypt each sealed payload. If a watcher cannot decrypt it, or the plaintext does not match the batch, it raises an alarm with reason `DATA_UNAVAILABLE`. That always freezes payouts (section 16).
 
-If the batch is not final, nobody has attested it, and no reveal is pending on it, the alarm also starts a reveal obligation: the sequencer must call `revealPlaintext(b, salt, plaintext)` within `revealWindow`. The batch and every later one cannot finalize until it does. If the deadline passes, anyone can call `rejectUnrevealed(b)`.
+A reader that cannot decrypt it signs a demand instead, which does not freeze payouts:
+
+```
+exitgov:demand:v1
+rollup:<contract>
+reader:<address>
+batch:<n>
+data:<bytes32 dataHash>
+```
+
+`demandReveal(b, reader, pubkey, signature)`, which anyone may relay, accepts it from a named reader for a live batch.
+
+If the batch is not final, nobody has attested it, and no reveal is pending on it, the alarm or the demand starts a reveal obligation: the sequencer must call `revealPlaintext(b, salt, plaintext)` within `revealWindow`. The batch and every later one cannot finalize until it does. If the deadline passes, anyone can call `rejectUnrevealed(b)`, and the services do. So a sequencer that seals a batch to the operators but leaves a reader out is caught: the reader demands the data, and the batch is revealed or rejected.
 
 An attested batch cannot be forced open. If the sequencer and an attester collude against an honest watcher, the honest watcher can no longer force a reveal and prove fraud. It can still freeze payouts, and lifting the freeze needs every watcher, so the collusion ends in a frozen bridge, not a drained one.
 
@@ -394,8 +427,9 @@ The court counts each operator's open claims; an operator cannot withdraw its bo
 
 From then on, `submitBatch`, `deposit`, `forceTx` and `attest` revert. The state of the newest live batch is the hatch state (`GENESIS` if there is none).
 
-- `hatchExit(proof)` queues the account's whole balance in the hatch state, paid to the account itself, once per account. Anyone may call it. The account's policy does not apply: the money goes only to the account's own address. The proof is an account proof against the hatch state, which takes the whole state to build, so it comes from a reader of the sealed data: an operator or the auditor.
+- `hatchExit(proof)` queues the account's whole balance in the hatch state, paid to the account itself, once per account. Anyone may call it. The account's policy does not apply: the money goes only to the account's own address. The proof is an account proof against the hatch state, which takes the whole state to build: it comes from an operator or a reader, or from an account receipt the account saved for the last batch (section 18).
 - `refundDeposit(k)` queues the amount of DEPOSIT entry `k` to its depositor, if no batch consumed it. Anyone may call it.
+- **The hatch pays its way.** When the hatch opens, the active sequencer's bond is forfeited to a hatch pool. Each `hatchExit` and `refundDeposit` pays its caller `hatchReward` from the pool while it lasts, so whoever carries the accounts out, ours or anyone's, is paid for the gas.
 - Payouts from final batches stay claimable.
 
 Everything still leaves through the budget, the queue and the freeze.
@@ -414,7 +448,11 @@ One watcher can stop payouts but cannot restart them or remove a claim alone. A 
 
 The operators are the first sequencer and every watcher, fixed at deployment. Exactly one is the active sequencer, `sequencer()`; at deployment it is the first sequencer. Every operator follows the rollup: batches and deposit openings are sealed to all of them (sections 7 and 9), and each replays every batch, so any of them holds the state needed to carry on.
 
-**Bonds.** Each operator has its own bond, `bondOf(operator)`. `postBond(operator)` adds to it; anyone may pay. The active sequencer needs `bondOf(sequencer) >= minBond` to submit. A bond is lost to a fraud proof against a batch its operator signed (section 11) and pays that operator's broken promises (section 14).
+**The `Operators` contract.** `ExitGovernor` creates it at deployment, with the operators and the bond parameters. It holds every operator's bond and decides takeovers and withdrawals. Only the governor may ask it to check a batch's signer or voucher, slash, or close out at the hatch; only the promise court may have it pay a promise; and the governor accepts QOR only from it. Each of these boundaries has its own tests.
+
+**Bonds.** Each operator has its own bond, `bondOf(operator)`. `postBond(operator)` adds to it; anyone may pay. A bond answers for the batches its operator signed or vouched for (sections 10 and 11) and pays that operator's broken promises (section 14).
+
+**The minimum bond keeps up with the escrow.** `minBond() = max(bondFloor, escrow * bondBps / 10000)`. The active sequencer needs `bondOf(sequencer) >= minBond()` to submit, and an operator needs it to vouch or take over. So a deposit that lifts the escrow past what the bond covers stops the sequencer until its bond is topped up.
 
 **Takeover.** An operator that is not active may sign:
 
@@ -428,13 +466,13 @@ era:<n>
 `era` is the number of takeovers so far (0 at deployment). `takeOver(operator, pubkey, signature)`, which anyone may relay, makes the operator the active sequencer if all of these hold:
 
 1. The escape hatch is not open, and the operator is an operator other than the active one.
-2. The operator's bond is at least `minBond`.
+2. The operator's bond is at least `minBond()`.
 3. The active sequencer is **silent** or **unbonded**:
    - silent: the oldest inbox entry no batch has consumed was queued at least `takeoverDelay` before now, counting from the last takeover if that was later. A batch had to take that entry within `inclusionDelay` (section 9), so a silent sequencer is at least `takeoverDelay - inclusionDelay` late. The contract requires `inclusionDelay < takeoverDelay < hatchDelay`;
-   - unbonded: `bondOf(sequencer) < minBond`, as after a fraud proof. It could not submit anyway.
+   - unbonded: `bondOf(sequencer) < minBond()`, as after a fraud proof. It could not submit anyway.
 4. The signature verifies under the operator's bound key, for the current era.
 
-The contract then records when the previous sequencer was replaced, makes the operator active, increments `era`, restarts the silence clock, and emits `SequencerReplaced(era, previous, operator, reason)`, with reason 1 for silent and 2 for unbonded.
+The contract then records when the previous sequencer was replaced, makes the operator active, increments `era`, restarts the silence clock, and emits `SequencerReplaced(era, previous, operator, reason)`, with reason 1 for silent and 2 for unbonded. **Silence costs:** if the reason is silence, `silenceFine` (or what is left of the bond) moves from the previous sequencer's bond to the new one's.
 
 The new sequencer continues from the head state. It must take the waiting inbox entries first, under the usual rule. Transactions the old sequencer accepted but never batched are lost; their signers send them again. A promise the old sequencer signed is kept if any batch includes its transaction in time, and otherwise paid from the old sequencer's bond.
 
@@ -444,7 +482,7 @@ The new sequencer continues from the head state. It must take the waiting inbox 
 
 1. the operator is not the active sequencer, or the escape hatch is open;
 2. at least `slowPeriod` has passed since it was last replaced, or since the hatch opened;
-3. every batch it signed is final or gone;
+3. every batch it signed or vouched for is final or gone;
 4. no claim on its promises is open in the promise court.
 
 An operator that was never active may withdraw at once.
@@ -491,17 +529,20 @@ The signature must verify under the account's registered ML-DSA-87 key, and `exp
 | `burstBps` | 200 (2% of escrow) | 200 |
 | `refillBpsPerHour` | 2,000 (20% of escrow per hour) | 2,000 |
 | `budgetFloor` | 10 QOR | 5 QOR |
-| `minBond` | 5 QOR | 1 QOR |
+| `bondFloor` | 5 QOR | 1 QOR |
+| `bondBps` | 2,000 (20% of the escrow) | 2,000 |
+| `silenceFine` | `bondFloor / 10` | `bondFloor / 10` |
+| `hatchReward` | `bondFloor / 20` per exit or refund | `bondFloor / 20` |
 | `minDeposit` | 1 QOR | 0.1 QOR |
 | `minExit` | 0.1 QOR | 0.01 QOR |
-| `maxTxsPerBatch` | 16 | 16 |
+| `maxTxsPerBatch` | 32 | 32 |
 | `resumeQuorum` | the number of watchers | the number of watchers |
 
-`maxTxsPerBatch` stays at 16 because the public RPC caps `eth_call` and `eth_estimateGas` at 5,000,000 gas (`evidence/2026-11-20-rpc-gas-cap.txt`), and a batch must be simulated before it is sent.
+`maxTxsPerBatch` is 32 because the public RPC caps `eth_call` and `eth_estimateGas` at 5,000,000 gas (`evidence/2026-11-20-rpc-gas-cap.txt`), a batch must be simulated before it is sent, and a full batch of 32 and its data challenge each stay under 4,000,000 (`contracts/test/Gas.t.sol`).
 
-## 21. Not covered in version 4
+## 21. Not covered in version 5
 
-- Hiding payments from the sequencer, the watchers and the auditor. That needs zero-knowledge proofs, and the practical one on this chain, Groth16, is not post-quantum.
+- Hiding payments from the operators and the readers. That needs zero-knowledge proofs, and the practical one on this chain, Groth16, is not post-quantum.
 - Replacing an account's key, and delegate keys with their own caps.
 - Adding or removing operators. The set is fixed at deployment.
 - Exits when every reader of the sealed state is gone. A hatch exit needs a proof that takes the whole state to build.

@@ -108,6 +108,11 @@ export function takeoverText(rollup: Address, operator: Address, era: bigint): s
   return ["exitgov:takeover:v1", `rollup:${addr(rollup)}`, `operator:${addr(operator)}`, `era:${dec(era)}`].join("\n");
 }
 
+/** Signed by a reader that cannot open a batch, to demand its data (SPEC section 12). */
+export function demandText(rollup: Address, reader: Address, batchIndex: bigint, dataHash: Hex): string {
+  return ["exitgov:demand:v1", `rollup:${addr(rollup)}`, `reader:${addr(reader)}`, `batch:${dec(batchIndex)}`, `data:${b32(dataHash)}`].join("\n");
+}
+
 /** Signed by an account to read its own data from the services; not checked on chain. */
 export function signinText(rollup: Address, account: Address, expires: bigint): string {
   return ["exitgov:signin:v1", `rollup:${addr(rollup)}`, `account:${addr(account)}`, `expires:${dec(expires)}`].join("\n");

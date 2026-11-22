@@ -223,18 +223,16 @@ contract Adjudicator {
         return PQC.verify(pubkey, signature, bytes.concat(prefix, Texts.userTx(rollup, kind, from, to, amount, nonce, ref)));
     }
 
-    function attestSigned(
+    function demandSigned(
         bytes calldata prefix,
         address rollup,
-        address signer,
-        uint256 batchIndex,
-        bytes32 postState,
+        address reader,
+        uint64 batchIndex,
         bytes32 dataHash,
         bytes calldata pubkey,
         bytes calldata signature
     ) external view returns (bool) {
-        bytes memory text = Texts.attest(rollup, signer, batchIndex, postState, dataHash);
-        return PQC.verify(pubkey, signature, bytes.concat(prefix, text));
+        return PQC.verify(pubkey, signature, bytes.concat(prefix, Texts.demand(rollup, reader, batchIndex, dataHash)));
     }
 
     /// @dev A deposit credits the recipient its hash names, if the opening matches the commitment,

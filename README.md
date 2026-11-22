@@ -74,7 +74,7 @@ DEPLOYMENT=diana-v4-drill npx tsx src/cli.ts verify ../../evidence/2026-11-21-dr
 
 The same file can be dropped on the web page, which checks it in the browser.
 
-The contract and the TypeScript library implement the same [specification](SPEC.md). `vectors/core-v4.json` is written by the library with real ML-DSA-87 keys and checked by `contracts/test/Vectors.t.sol`: the contract rebuilds every text and hash, replays the same policy arithmetic, accepts the library's batch, and upholds the library's fraud proofs.
+The contract and the TypeScript library implement the same [specification](SPEC.md). `vectors/core-v5.json` is written by the library with real ML-DSA-87 keys and checked by `contracts/test/Vectors.t.sol`: the contract rebuilds every text and hash, replays the same policy arithmetic, accepts the library's batch, and upholds the library's fraud proofs.
 
 ## Build on it
 

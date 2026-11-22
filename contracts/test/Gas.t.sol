@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {console} from "forge-std/Test.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
+import {Operators} from "../src/Operators.sol";
 import {AccountProof, Batch, Opening, PlainTransition} from "../src/Types.sol";
 import {Hashing} from "../src/lib/Hashing.sol";
 import {Texts} from "../src/lib/Texts.sol";
@@ -15,14 +16,15 @@ import {Harness} from "./utils/Harness.sol";
 /// about 90,000 here), so 100,000 is added per signature check.
 contract GasTest is Harness {
     uint256 constant CAP = 5_000_000;
-    uint256 constant RECIPIENTS = 4; // the three operators and the auditor
+    uint256 constant RECIPIENTS = 5; // the three operators and the two readers
     uint256 constant REAL_VERIFY = 100_000;
+    uint32 constant FULL = 32;
 
     function setUp() public override {
         super.setUp();
         ExitGovernor.Config memory c = config();
-        c.maxTxsPerBatch = 16;
-        gov = new ExitGovernor{value: 10 ether}(c);
+        c.maxTxsPerBatch = FULL;
+        deploy(c);
     }
 
     function fullBatch(uint256 n) internal returns (Built memory b) {
@@ -41,9 +43,9 @@ contract GasTest is Harness {
         b.signature = signHeader(b.header);
     }
 
-    function cost(string memory what, bytes memory cd) internal returns (uint256 t) {
+    function cost(string memory what, address target, bytes memory cd) internal returns (uint256 t) {
         uint256 g = gasleft();
-        (bool ok,) = address(gov).call(cd);
+        (bool ok,) = target.call(cd);
         uint256 exec = g - gasleft();
         require(ok, "call failed");
         uint256 calldataGas;
@@ -54,22 +56,22 @@ contract GasTest is Harness {
         console.log(what, t);
     }
 
-    function test_gas_submit16() public {
-        Built memory b = fullBatch(16);
+    function test_gas_submitFull() public {
+        Built memory b = fullBatch(FULL);
         bytes memory cd = abi.encodeCall(ExitGovernor.submitBatch, (b.header, pk(seq), b.signature, b.sealedPayload));
-        assertLt(cost("submitBatch, 16 txs", cd) + REAL_VERIFY, CAP);
+        assertLt(cost("submitBatch, 32 txs", address(gov), cd) + REAL_VERIFY, CAP);
     }
 
-    function test_gas_challengeData16() public {
-        Built memory b = fullBatch(16);
+    function test_gas_challengeDataFull() public {
+        Built memory b = fullBatch(FULL);
         PlainTransition[] memory p = abi.decode(b.plaintext, (PlainTransition[]));
-        p[15].amount = 2 ether;
+        p[FULL - 1].amount = 2 ether;
         b.plaintext = abi.encode(p);
         b.header.plaintextHash = keccak256(abi.encodePacked("EG.plain.v3", b.salt, b.plaintext));
         b.signature = signHeader(b.header);
         submit(b);
         bytes memory cd = abi.encodeCall(ExitGovernor.challengeData, (1, b.salt, b.plaintext));
-        assertLt(cost("challengeData, 16 txs", cd), CAP);
+        assertLt(cost("challengeData, 32 txs", address(gov), cd), CAP);
     }
 
     function test_gas_challengeTransition() public {
@@ -81,7 +83,7 @@ contract GasTest is Harness {
         Opening memory o = opening(b, e, 0);
         bytes memory cd =
             abi.encodeCall(ExitGovernor.challengeTransition, (1, o, e.pre, e.post, e.body, e.first, e.second, pk(alice)));
-        assertLt(cost("challengeTransition, exit", cd) + REAL_VERIFY, CAP);
+        assertLt(cost("challengeTransition, exit", address(gov), cd) + REAL_VERIFY, CAP);
     }
 
     function test_gas_userPaths() public {
@@ -89,6 +91,7 @@ contract GasTest is Harness {
         bytes memory sig = sign(alice, exitText(alice, dave, 1 ether, 0));
         cost(
             "forceTx, exit",
+            address(gov),
             abi.encodeCall(ExitGovernor.forceTx, (Hashing.KIND_EXIT, alice, dave, 1 ether, 0, 0, pk(alice), sig))
         );
 
@@ -98,15 +101,15 @@ contract GasTest is Harness {
         submit(b);
         Batch memory bt = gov.getBatch(1);
         bytes memory att = sign(w1, Texts.attest(address(gov), w1, 1, bt.postState, bt.dataHash));
-        cost("attest", abi.encodeCall(ExitGovernor.attest, (1, w1, pk(w1), att)));
+        cost("attest", address(ops), abi.encodeCall(Operators.attest, (1, w1, pk(w1), att)));
 
         vm.warp(block.timestamp + 3600);
-        cost("claimPayout", abi.encodeCall(ExitGovernor.claimPayout, (1, opening(b, e, 1))));
+        cost("claimPayout", address(gov), abi.encodeCall(ExitGovernor.claimPayout, (1, opening(b, e, 1))));
 
         depositAs(carol, 1 ether);
         vm.warp(block.timestamp + 7200);
         gov.openHatch();
         AccountProof memory p = proofOf(alice);
-        cost("hatchExit", abi.encodeCall(ExitGovernor.hatchExit, (p)));
+        cost("hatchExit", address(gov), abi.encodeCall(ExitGovernor.hatchExit, (p)));
     }
 }

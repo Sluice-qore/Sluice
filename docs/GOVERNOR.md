@@ -119,7 +119,7 @@ A rule lives in two places that must agree:
 - **`packages/core/src/state.ts`**, the state machine the sequencer runs to build batches and the watchtowers run to check them.
 - **`contracts/src/Adjudicator.sol`**, which re-runs one transition on chain when someone claims it is wrong.
 
-A rule only in the TypeScript is a convention: an honest sequencer follows it, but a dishonest one can break it and nothing on chain will say so. A rule only in the contract is a trap: an honest sequencer will include a transaction that breaks it, and lose its bond. The vectors (`vectors/core-v4.json`) are how you keep the two in step.
+A rule only in the TypeScript is a convention: an honest sequencer follows it, but a dishonest one can break it and nothing on chain will say so. A rule only in the contract is a trap: an honest sequencer will include a transaction that breaks it, and lose its bond. The vectors (`vectors/core-v5.json`) are how you keep the two in step.
 
 ### Worked example: a minimum transfer
 

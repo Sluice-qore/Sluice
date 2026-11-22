@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Adjudicator} from "../src/Adjudicator.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
+import {Operators} from "../src/Operators.sol";
 import {Governor} from "../src/governor/Governor.sol";
 import {PQKeys} from "../src/governor/PQKeys.sol";
 import {AccountProof, Batch, BatchHeader, Fraud, Opening, PlainTransition, StateOpening, TxBody} from "../src/Types.sol";
@@ -41,7 +42,7 @@ contract ExitGovernorTest is Harness {
         assertEq(gov.keyHash(w1), keccak256(pk(w1)));
         assertEq(gov.keyHash(w2), keccak256(pk(w2)));
         assertEq(gov.keyHash(auditor), keccak256(pk(auditor)));
-        assertEq(gov.bondOf(seq), 10 ether);
+        assertEq(ops.bondOf(seq), 10 ether);
         assertEq(gov.headState(), Hashing.GENESIS);
     }
 
@@ -228,7 +229,7 @@ contract ExitGovernorTest is Harness {
         submit(b);
         challenge(1, b, t, 0);
         Built memory again = build(one(stepTransfer(bob, carol, 0.1 ether)));
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.BondTooLow.selector, 0, 10 ether));
+        vm.expectRevert(abi.encodeWithSelector(Operators.BondTooLow.selector, 0, 10 ether));
         submit(again);
     }
 
@@ -295,11 +296,14 @@ contract ExitGovernorTest is Harness {
         assertTrue(gov.isFinal(0));
     }
 
-    function test_attest_theAuditorMayVouch() public {
+    function test_attest_aReaderCannotVouch() public {
         uint64 k = depositAs(alice, 2 ether);
         submit(build(one(stepInbox(k))));
-        attestAs(auditor, 0);
-        assertEq(gov.getBatch(0).attester, auditor);
+        Batch memory b0 = gov.getBatch(0);
+        bytes memory key = pk(auditor);
+        bytes memory sig = sign(auditor, Texts.attest(address(gov), auditor, 0, b0.postState, b0.dataHash));
+        vm.expectRevert(abi.encodeWithSelector(Operators.NotOperator.selector, auditor));
+        ops.attest(0, auditor, key, sig);
     }
 
     function test_attest_refusesOutOfOrderStrangersAndBadSignatures() public {
@@ -311,23 +315,23 @@ contract ExitGovernorTest is Harness {
         bytes memory w1Key = pk(w1);
 
         bytes memory sig1 = sign(w1, Texts.attest(address(gov), w1, 1, b1.postState, b1.dataHash));
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoSuchBatch.selector, 1));
-        gov.attest(1, w1, w1Key, sig1);
+        vm.expectRevert(abi.encodeWithSelector(Operators.NoSuchBatch.selector, 1));
+        ops.attest(1, w1, w1Key, sig1);
 
         bytes memory bobKey = pk(bob);
         bytes memory bobSig = sign(bob, Texts.attest(address(gov), bob, 0, b0.postState, b0.dataHash));
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotAttester.selector, bob));
-        gov.attest(0, bob, bobKey, bobSig);
+        vm.expectRevert(abi.encodeWithSelector(Operators.NotOperator.selector, bob));
+        ops.attest(0, bob, bobKey, bobSig);
 
         bytes memory wrongState = sign(w1, Texts.attest(address(gov), w1, 0, b1.postState, b0.dataHash));
-        vm.expectRevert(PQKeys.BadSignature.selector);
-        gov.attest(0, w1, w1Key, wrongState);
+        vm.expectRevert(Operators.BadSignature.selector);
+        ops.attest(0, w1, w1Key, wrongState);
 
         attestAs(w1, 0);
         attestAs(w2, 1);
         bytes memory beyond = sign(w1, Texts.attest(address(gov), w1, 2, b1.postState, b1.dataHash));
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoSuchBatch.selector, 2));
-        gov.attest(2, w1, w1Key, beyond);
+        vm.expectRevert(abi.encodeWithSelector(Operators.NoSuchBatch.selector, 2));
+        ops.attest(2, w1, w1Key, beyond);
     }
 
     // Payouts
@@ -426,7 +430,7 @@ contract ExitGovernorTest is Harness {
         emit ExitGovernor.BatchRejected(1, challenger, Fraud.WRONG_POST_STATE, 10 ether);
         challenge(1, b, t, 0);
         assertEq(gov.batchCount(), 1);
-        assertEq(gov.bondOf(seq), 0);
+        assertEq(ops.bondOf(seq), 0);
         assertEq(challenger.balance - before, 5 ether);
         assertEq(gov.escrow(), 3 ether + 5 ether);
     }
@@ -566,7 +570,8 @@ contract ExitGovernorTest is Harness {
         gov.challengeTransition(1, o, t.pre, t.post, t.body, t.first, t.second, aliceKey);
     }
 
-    function test_challenge_refusesAFinalBatch() public {
+    /// A final batch proven wrong stays, but its signer and voucher are slashed and payouts freeze.
+    function test_challenge_convictsAFinalBatch() public {
         fundedAndFinal(2 ether, 1 ether);
         Step memory t = stepTransfer(alice, bob, 1 ether);
         t.post.accountsRoot = keccak256("minted");
@@ -574,9 +579,26 @@ contract ExitGovernorTest is Harness {
         submit(b);
         attestAs(w1, 1);
         vm.warp(block.timestamp + 3600);
+        assertTrue(gov.isFinal(1));
         Opening memory o = opening(b, t, 0);
         bytes memory key = pk(alice);
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.BatchIsFinal.selector, 1));
+        uint256 escrowBefore = gov.escrow();
+        uint256 before = challenger.balance;
+
+        vm.expectEmit(address(gov));
+        emit ExitGovernor.BatchConvicted(1, challenger, Fraud.WRONG_POST_STATE, 2 * BOND);
+        vm.prank(challenger);
+        gov.challengeTransition(1, o, t.pre, t.post, t.body, t.first, t.second, key);
+        assertEq(gov.batchCount(), 2, "the batch stays");
+        assertTrue(gov.isFinal(1));
+        assertEq(ops.bondOf(seq), 0);
+        assertEq(ops.bondOf(w1), 0);
+        assertEq(challenger.balance - before, BOND);
+        assertEq(gov.escrow() - escrowBefore, BOND);
+        assertGt(gov.frozenUntil(), block.timestamp);
+
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.AlreadyConvicted.selector, 1));
+        vm.prank(challenger);
         gov.challengeTransition(1, o, t.pre, t.post, t.body, t.first, t.second, key);
     }
 
@@ -889,8 +911,8 @@ contract ExitGovernorTest is Harness {
         gov.submitBatch(b.header, seqKey, b.signature, b.sealedPayload);
 
         bytes memory w1Key = pk(w1);
-        vm.expectRevert(ExitGovernor.HatchIsOpen.selector);
-        gov.attest(2, w1, w1Key, sig);
+        vm.expectRevert(abi.encodeWithSelector(Operators.NoSuchBatch.selector, 2));
+        ops.attest(2, w1, w1Key, sig);
     }
 
     function four(Step memory a, Step memory b, Step memory c, Step memory d) internal pure returns (Step[] memory s) {

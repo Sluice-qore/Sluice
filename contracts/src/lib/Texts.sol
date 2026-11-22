@@ -178,6 +178,12 @@ library Texts {
         return bytes.concat("exitgov:takeover:v1\nrollup:", addr(rollup), "\noperator:", addr(operator), "\nera:", dec(era));
     }
 
+    function demand(address rollup, address reader, uint64 batchIndex, bytes32 dataHash) internal pure returns (bytes memory) {
+        return bytes.concat(
+            "exitgov:demand:v1\nrollup:", addr(rollup), "\nreader:", addr(reader), "\nbatch:", dec(batchIndex), "\ndata:", b32(dataHash)
+        );
+    }
+
     function resume(address rollup, address watcher, uint64 freezeCount) internal pure returns (bytes memory) {
         return bytes.concat(
             "exitgov:resume:v1\nrollup:", addr(rollup), "\nwatcher:", addr(watcher), "\nfreeze:", dec(freezeCount)

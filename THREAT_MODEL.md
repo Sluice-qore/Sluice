@@ -73,7 +73,7 @@ The safety of anything beyond the exit budget rests on **at least one honest wat
 
 | Attack | What happens |
 |---|---|
-| Sequencer credits a deposit to itself or to another account | A credited deposit's transition names the recipient and salt it used; a fraud proof checks them against the commitment on chain. A credit without a matching opening is an invalid transaction, even for a deposit whose opening nobody knows. **Measured:** the library's proof convinces the Adjudicator (`vectors/core-v4.json`, `test_fraud_badOpening`) |
+| Sequencer credits a deposit to itself or to another account | A credited deposit's transition names the recipient and salt it used; a fraud proof checks them against the commitment on chain. A credit without a matching opening is an invalid transaction, even for a deposit whose opening nobody knows. **Measured:** the library's proof convinces the Adjudicator (`vectors/core-v5.json`, `test_fraud_badOpening`) |
 | Sequencer voids deposits to censor them | Void deposits are refunded to the depositor through the queue, so voiding costs nobody their money, and a sequencer that voided readable deposits would be plain to see. **Measured:** a deposit nobody could open, refunded (row 63) |
 | Learn whom a deposit was for | The opening is sealed with ML-KEM-1024 to the sequencer, the watchers and the auditor. The public sees the depositor, the amount and the time; with few users, timing and amounts can still link a deposit to an account |
 | Guess balances from a receipt or a fraud proof | Each account leaf includes a random blind fixed when the leaf is created, so the sibling hashes in a proof cannot be tested against guessed balances |

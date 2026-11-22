@@ -114,7 +114,7 @@ contract DepositsAndPromisesTest is Harness {
         vm.warp(block.timestamp + ANSWER_WINDOW + 1);
         vm.expectRevert(PromiseCourt.NotOpen.selector);
         court.settlePromise(id);
-        assertEq(gov.bondOf(seq), 10 ether);
+        assertEq(ops.bondOf(seq), 10 ether);
     }
 
     function test_promise_aBrokenPromiseIsPaidFromTheBond() public {
@@ -128,7 +128,7 @@ contract DepositsAndPromisesTest is Harness {
         vm.warp(block.timestamp + ANSWER_WINDOW + 1);
         uint256 escrowBefore = gov.escrow();
         assertEq(court.settlePromise(id), 1 ether);
-        assertEq(gov.bondOf(seq), 9 ether);
+        assertEq(ops.bondOf(seq), 9 ether);
         assertEq(gov.escrow() - escrowBefore, 1 ether);
         vm.expectRevert(PromiseCourt.NotOpen.selector);
         court.settlePromise(id);
