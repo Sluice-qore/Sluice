@@ -16,7 +16,7 @@
         Batches need the sequencer's ML-DSA-87 signature and books that balance, and anyone can prove a batch wrong. A
         batch a watcher vouches for is final after <span id="fast">its challenge window</span>; one nobody vouches for
         waits <span id="slow">longer</span>. Exits leave through a budget a watcher can freeze. Each account can set a
-        spending cap and a guardian who can freeze it. Deposits name their recipient only to the operators. A payment
+        spending cap and a guardian who can freeze it. Deposits name their recipient only to the operators and the readers. A payment
         comes with the sequencer's promise to include it, backed by its bond. If the sequencer ignores you, force any
         transaction on chain; if it stops, a bonded watcher takes its place, and if every operator stops, anyone can
         open the escape hatch. Live on QoreChain testnet: everything below
@@ -33,7 +33,7 @@
 
       <section>
         <h2>What happened</h2>
-        <p class="note" id="timeline-note">Every event the contract and its promise court have emitted, newest first.</p>
+        <p class="note" id="timeline-note">Every event the contract, its operators contract and its promise court have emitted, newest first.</p>
         <div id="timeline"><p>Reading events…</p></div>
       </section>
 
@@ -82,7 +82,7 @@
         <h3>Deposit</h3>
         <p class="note">
           For yourself or anyone. The recipient is sealed with ML-KEM-1024 to the operators (the sequencer and the
-          watchers) and the auditor; the chain shows who deposited how much, not for whom. A deposit is an EVM transaction, so it goes
+          watchers) and the readers; the chain shows who deposited how much, not for whom. A deposit is an EVM transaction, so it goes
           through an EVM wallet that holds the same account, such as MetaMask, while the account has an EVM window open.
         </p>
         <form id="deposit-form" class="row">
@@ -100,7 +100,7 @@
 
         <h3 id="pay">Pay</h3>
         <p class="note" id="pay-note">
-          The sequencer answers with a promise, signed with its ML-DSA-87 key, to include the payment within two minutes.
+          The sequencer answers with a promise, signed with its ML-DSA-87 key, to include the payment by a named batch and time: two minutes when its queue is short, longer when it is not.
           If no batch does, anyone holding the promise can claim it, and that operator's bond pays the payee.
         </p>
         <form id="send-form" class="row">

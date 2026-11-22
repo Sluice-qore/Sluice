@@ -23,7 +23,7 @@ Promise.all([rollup.read.challengePeriod(), rollup.read.slowPeriod()]).then(([fa
 });
 if (deploymentName === "diana-v5-drill") {
   $("timeline-note").textContent =
-    "Every event the contract and its promise court have emitted, newest first. This deployment runs every clock in minutes, for drills: the sequencer is stopped and a watcher takes over, an operator's real key signs batches that lie, and the watchers have to catch it.";
+    "Every event the contract, its operators contract and its promise court have emitted, newest first. This deployment runs every clock in minutes, for drills: the sequencer is stopped and a watcher takes over, an operator's real key signs batches that lie, and the watchers have to catch it.";
 }
 
 // A payment request link: ?pay=<payee>&amount=<QOR>&ref=<text>
