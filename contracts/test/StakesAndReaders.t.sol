@@ -4,7 +4,7 @@ pragma solidity ^0.8.28;
 import {ExitGovernor} from "../src/ExitGovernor.sol";
 import {Operators} from "../src/Operators.sol";
 import {PQKeys} from "../src/governor/PQKeys.sol";
-import {Batch, Fraud, Opening} from "../src/Types.sol";
+import {Batch, Fraud} from "../src/Types.sol";
 import {Texts} from "../src/lib/Texts.sol";
 import {Harness} from "./utils/Harness.sol";
 
@@ -42,39 +42,18 @@ contract StakesAndReadersTest is Harness {
         ops.attest(1, w2, key, sig);
     }
 
-    // Late proofs
-
-    /// The lie pays itself; nobody catches it in its window; once final, its payout is claimed. A
-    /// late proof convicts the batch: the bonds are slashed and payouts freeze, so both watchers veto
-    /// the claim before the queue reaches it.
-    function test_late_aConvictionFreezesPayoutsSoTheLieCanBeVetoed() public {
-        fundedAndFinal(5 ether, 1 ether);
-        Step memory e = stepExit(alice, dave, 1 ether);
-        e.payTo = seq;
-        Built memory b = build(one(e));
-        submit(b);
-        vm.warp(block.timestamp + 86400);
-        assertTrue(gov.isFinal(1));
-        uint256 claimId = gov.claimPayout(1, opening(b, e, 0));
-
-        vm.expectEmit(address(gov));
-        emit ExitGovernor.BatchConvicted(1, challenger, Fraud.WRONG_PAYOUT, BOND);
-        challenge(1, b, e, 0);
-        assertEq(gov.batchCount(), 2);
-        assertGt(gov.frozenUntil(), block.timestamp);
-        quorumVeto(claimId);
-        (, bool vetoed,,) = gov.claims(claimId);
-        assertTrue(vetoed);
-    }
-
     // The bond keeps up with the escrow
 
+    /// The watchers bond more than the sequencer, so the deposit room lets the escrow grow past what
+    /// the sequencer's bond covers, and the sequencer stops until it tops up.
     function test_bond_theMinimumGrowsWithTheEscrow() public {
         ExitGovernor.Config memory c = config();
         c.bondBps = 2000;
         deploy(c);
         fundedAndFinal(2 ether, 1 ether);
         assertEq(ops.minBond(), BOND, "the floor, while the escrow is small");
+        ops.postBond{value: BOND}(w1);
+        ops.postBond{value: BOND}(w2);
 
         uint64 k = depositAs(carol, 60 ether);
         uint256 needed = (63 ether * 2000) / 10_000;
@@ -94,14 +73,14 @@ contract StakesAndReadersTest is Harness {
         fundedAndFinal(2 ether, 1 ether);
         uint64 k = depositAs(carol, 1 ether);
         vm.warp(block.timestamp + 7200);
-        gov.openHatch();
+        hatch.open();
         assertEq(ops.hatchPool(), BOND);
 
         uint256 before = challenger.balance;
         vm.startPrank(challenger);
-        gov.hatchExit(proofOf(alice));
-        gov.hatchExit(proofOf(bob));
-        gov.refundDeposit(k);
+        hatch.hatchExit(proofOf(alice));
+        hatch.hatchExit(proofOf(bob));
+        hatch.refundDeposit(k);
         vm.stopPrank();
         assertEq(challenger.balance - before, 3 * (BOND / 20));
         assertEq(ops.hatchPool(), BOND - 3 * (BOND / 20));

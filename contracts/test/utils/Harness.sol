@@ -4,6 +4,7 @@ pragma solidity ^0.8.28;
 import {Test} from "forge-std/Test.sol";
 import {Adjudicator} from "../../src/Adjudicator.sol";
 import {ExitGovernor} from "../../src/ExitGovernor.sol";
+import {Hatch} from "../../src/Hatch.sol";
 import {Operators} from "../../src/Operators.sol";
 import {
     AccountProof, Batch, BatchHeader, Opening, PlainTransition, Policy, StateOpening, TxBody
@@ -104,11 +105,13 @@ abstract contract Harness is Test {
     uint64 constant POLICY_DELAY = 86400;
     uint64 constant ANSWER_WINDOW = 3600;
     uint64 constant TAKEOVER_DELAY = 1800;
+    uint64 constant HATCH_DELAY = 7200;
 
     uint256 constant BOND = 10 ether;
 
     ExitGovernor gov;
     Operators ops;
+    Hatch hatch;
     Adjudicator adjudicator;
     address seq = makeAddr("sequencer");
     address w1 = makeAddr("watcher1");
@@ -146,10 +149,17 @@ abstract contract Harness is Test {
 
     /// Deploys with the first sequencer bonded, and both watchers bonded so they can vouch.
     function deploy(ExitGovernor.Config memory c) internal {
+        c.hatch = hatchFor(HATCH_DELAY, c.adjudicator);
         gov = new ExitGovernor{value: BOND}(c);
         ops = gov.operators();
+        hatch = gov.hatch();
         ops.postBond{value: BOND}(w1);
         ops.postBond{value: BOND}(w2);
+    }
+
+    /// A hatch naming the governor this contract deploys next, as the deploy script does.
+    function hatchFor(uint64 delay, Adjudicator adj) internal returns (Hatch) {
+        return new Hatch(vm.computeCreateAddress(address(this), vm.getNonce(address(this)) + 1), delay, adj);
     }
 
     function readers() internal view returns (address[] memory rs) {
@@ -171,7 +181,7 @@ abstract contract Harness is Test {
             freezeDuration: 21600,
             inclusionDelay: 600,
             takeoverDelay: TAKEOVER_DELAY,
-            hatchDelay: 7200,
+            hatch: Hatch(address(0)),
             policyDelay: POLICY_DELAY,
             answerWindow: ANSWER_WINDOW,
             burstBps: 200,

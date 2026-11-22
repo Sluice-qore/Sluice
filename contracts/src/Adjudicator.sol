@@ -64,6 +64,8 @@ contract Adjudicator {
     /// @param first The signer (or a deposit's recipient, or a forced transaction's signer) against the pre-state.
     /// @param second A transfer's recipient, or a guardian action's account, against the root after the first update.
     /// @param pubkey The signer's bound ML-DSA-87 key, for user transactions.
+    /// @return fraud The fraud code, or 0. For WRONG_PAYOUT, payTo and payAmount are the payout the
+    /// transition should have recorded; otherwise they are zero.
     function checkTransition(
         TransitionContext calldata ctx,
         Opening calldata t,
@@ -73,7 +75,7 @@ contract Adjudicator {
         AccountProof calldata first,
         AccountProof calldata second,
         bytes calldata pubkey
-    ) external view returns (uint8) {
+    ) external view returns (uint8 fraud, address payTo, uint256 payAmount) {
         BatchView calldata bt = ctx.batch;
         _checkOpening(bt, t);
         if (
@@ -89,29 +91,29 @@ contract Adjudicator {
                 : Hashing.inboxTxHash(txb.inboxIndex);
             if (h != t.txHash) revert BodyMismatch();
             if (t.index >= bt.inboxEnd - bt.inboxStart || txb.inboxIndex != bt.inboxStart + t.index) {
-                return Fraud.INVALID_TX;
+                return (Fraud.INVALID_TX, address(0), 0);
             }
             o = _inbox(ctx, t.blind, pre, txb, credit, first, second);
         } else if (Hashing.isUserKind(txb.kind)) {
             bytes memory text =
                 Texts.userTx(ctx.rollup, txb.kind, txb.from, txb.to, txb.amount, txb.nonce, txb.ref);
             if (Hashing.userTxHash(text, txb.signature) != t.txHash) revert BodyMismatch();
-            if (t.index < bt.inboxEnd - bt.inboxStart || ctx.senderKeyHash == 0) return Fraud.INVALID_TX;
+            if (t.index < bt.inboxEnd - bt.inboxStart || ctx.senderKeyHash == 0) return (Fraud.INVALID_TX, address(0), 0);
             if (keccak256(pubkey) != ctx.senderKeyHash) revert WrongKey(txb.from);
-            if (!PQC.verify(pubkey, txb.signature, bytes.concat(ctx.signingPrefix, text))) return Fraud.INVALID_TX;
+            if (!PQC.verify(pubkey, txb.signature, bytes.concat(ctx.signingPrefix, text))) return (Fraud.INVALID_TX, address(0), 0);
             o = _execute(_exec(ctx, txb.kind, txb.from, txb.to, txb.amount, txb.nonce, txb.ref, t.blind), pre, first, second);
         } else {
             revert BodyMismatch();
         }
 
-        if (o.fraud != Fraud.NONE) return o.fraud;
+        if (o.fraud != Fraud.NONE) return (o.fraud, address(0), 0);
         // A transition that creates a leaf gives it a nonzero blind; one that creates none records 0.
-        if (o.created ? t.blind == 0 : t.blind != 0) return Fraud.WRONG_POST_STATE;
+        if (o.created ? t.blind == 0 : t.blind != 0) return (Fraud.WRONG_POST_STATE, address(0), 0);
         if (o.accountsRoot != post.accountsRoot || o.supply != post.supply || o.exited != post.exited) {
-            return Fraud.WRONG_POST_STATE;
+            return (Fraud.WRONG_POST_STATE, address(0), 0);
         }
-        if (o.payTo != t.payTo || o.payAmount != t.payAmount) return Fraud.WRONG_PAYOUT;
-        return Fraud.NONE;
+        if (o.payTo != t.payTo || o.payAmount != t.payAmount) return (Fraud.WRONG_PAYOUT, o.payTo, o.payAmount);
+        return (Fraud.NONE, address(0), 0);
     }
 
     /// @notice Do the transitions chain from prevState to postState, with no empty leaf inside txCount?

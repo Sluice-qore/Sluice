@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {console} from "forge-std/Test.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
+import {Hatch} from "../src/Hatch.sol";
 import {Operators} from "../src/Operators.sol";
 import {AccountProof, Batch, Opening, PlainTransition} from "../src/Types.sol";
 import {Hashing} from "../src/lib/Hashing.sol";
@@ -108,8 +109,8 @@ contract GasTest is Harness {
 
         depositAs(carol, 1 ether);
         vm.warp(block.timestamp + 7200);
-        gov.openHatch();
+        hatch.open();
         AccountProof memory p = proofOf(alice);
-        cost("hatchExit", address(gov), abi.encodeCall(ExitGovernor.hatchExit, (p)));
+        cost("hatchExit", address(hatch), abi.encodeCall(Hatch.hatchExit, (p)));
     }
 }

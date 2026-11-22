@@ -317,7 +317,7 @@ contract VectorsTest is Test {
             context(lie, 2, 6, InboxView(Hashing.KIND_FORCED, Hashing.KIND_EXIT, alice, dave, 1 ether, 0, 0));
         uint64 index = uint64(vm.parseJsonUint(json, string.concat(lie, ".inboxIndex")));
         TxBody memory body = TxBody(Hashing.KIND_FORCED, address(0), address(0), 0, 0, 0, index, "", 0);
-        uint8 verdict = adjudicator.checkTransition(
+        (uint8 verdict,,) = adjudicator.checkTransition(
             ctx,
             openingAt(string.concat(lie, ".opening")),
             stateAt(string.concat(lie, ".pre")),
@@ -341,7 +341,7 @@ contract VectorsTest is Test {
             InboxView(Hashing.KIND_DEPOSIT, 0, alice, address(0), 3 ether, 0, Hashing.commitment(alice, saltA))
         );
         TxBody memory body = TxBody(Hashing.KIND_DEPOSIT, address(0), bob, 0, 0, 0, 4, "", saltA);
-        uint8 verdict = adjudicator.checkTransition(
+        (uint8 verdict,,) = adjudicator.checkTransition(
             ctx,
             openingAt(string.concat(lie, ".opening")),
             stateAt(string.concat(lie, ".pre")),

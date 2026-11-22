@@ -55,6 +55,7 @@ abstract contract Governor is PQKeys {
     );
     event Resumed(uint64 freezeCount);
     event ClaimVetoed(uint256 indexed claimId, uint256 dropped);
+    event ClaimVoided(uint256 indexed claimId, uint256 dropped);
     event OwedWithdrawn(address indexed account, uint256 amount);
 
     error BadConfig();
@@ -112,6 +113,7 @@ abstract contract Governor is PQKeys {
         uint256 n = claims.length;
         for (uint256 s; s < maxSteps && head < n; ++s) {
             Claim storage cl = claims[head];
+            if (!cl.vetoed && _isVoid(head)) _voidClaim(head);
             if (cl.vetoed) {
                 queueHead = ++head;
                 continue;
@@ -220,6 +222,17 @@ abstract contract Governor is PQKeys {
         claims.push(Claim({to: to, vetoed: false, amount: amount, paid: 0}));
         emit PayoutQueued(claimId, to, amount);
     }
+
+    /// @dev Stops paying a claim; its unpaid part stays in the escrow. A vetoed claim is left as it is.
+    function _voidClaim(uint256 claimId) internal {
+        Claim storage cl = claims[claimId];
+        if (cl.vetoed) return;
+        cl.vetoed = true;
+        emit ClaimVoided(claimId, cl.amount - cl.paid);
+    }
+
+    /// @dev Whether the queue should void a claim when it reaches it, as one whose cause was undone.
+    function _isVoid(uint256 claimId) internal view virtual returns (bool) {}
 
     /// @dev Called inside raiseAlarm, after the freeze and before its event.
     function _onAlarm(uint64 subject, uint8 reason) internal virtual {}

@@ -2,6 +2,7 @@
 pragma solidity ^0.8.28;
 
 import {Adjudicator} from "./Adjudicator.sol";
+import {Hatch} from "./Hatch.sol";
 import {Operators} from "./Operators.sol";
 import {PromiseCourt} from "./PromiseCourt.sol";
 import {Governor} from "./governor/Governor.sol";
@@ -23,11 +24,12 @@ import {
 /// @notice A payments rollup bridge that cannot be drained faster than its watchers can react,
 /// whose ledger the public cannot read, and whose accounts a stolen key cannot empty. Batches need
 /// the active sequencer's ML-DSA-87 signature and books that balance against the deposits counted
-/// here; anyone can prove a wrong batch, which drops it before it is final and convicts it after;
-/// exits are paid to any address from a budget sized to the escrow; users can force any signed
-/// transaction; a bonded watcher replaces a sequencer that stops; and if every operator stops,
-/// everyone leaves through the escape hatch. Bonds and takeovers live in Operators. No admin key.
-/// See SPEC.md.
+/// here; anyone can prove a wrong batch, which drops it before it is final and convicts it after,
+/// repairing what it did; exits from batches a second bonded operator vouched for are paid to any
+/// address from a budget sized to the escrow; users can force any signed transaction; a bonded
+/// watcher replaces a sequencer that stops; and if every operator stops, everyone leaves through
+/// the escape hatch. Bonds and takeovers live in Operators, the hatch in Hatch. No admin key. See
+/// SPEC.md.
 contract ExitGovernor is Governor {
     struct Config {
         string chainId;
@@ -42,7 +44,7 @@ contract ExitGovernor is Governor {
         uint64 freezeDuration;
         uint64 inclusionDelay;
         uint64 takeoverDelay;
-        uint64 hatchDelay;
+        Hatch hatch;
         uint64 policyDelay;
         uint64 answerWindow;
         uint16 burstBps;
@@ -70,15 +72,16 @@ contract ExitGovernor is Governor {
 
     uint256 public constant UQOR = 1e12;
     uint64 private constant NONE = type(uint64).max;
+    uint256 private constant CONVICTED = type(uint256).max;
 
     Adjudicator public immutable adjudicator;
     Operators public immutable operators;
+    Hatch public immutable hatch;
     address public immutable promiseCourt;
     uint64 public immutable challengePeriod;
     uint64 public immutable slowPeriod;
     uint64 public immutable revealWindow;
     uint64 public immutable inclusionDelay;
-    uint64 public immutable hatchDelay;
     uint64 public immutable policyDelay;
     uint256 public immutable minDeposit;
     uint256 public immutable minExit;
@@ -94,18 +97,20 @@ contract ExitGovernor is Governor {
     uint64 public attestedCount;
     /// @notice Lowest batch with an unanswered reveal; it and every later batch cannot finalize.
     uint64 public blockedFrom = NONE;
-    /// @dev Final batches proven wrong after the fact; each emitted BatchConvicted.
-    mapping(uint256 => bool) internal convicted;
+    /// @notice Exit claims from this batch on are void: a conviction dropped their batches.
+    uint64 public voidFrom = NONE;
 
-    /// @notice Payouts already queued, keyed by (batch << 32) | position.
-    mapping(uint256 => bool) public payoutClaimed;
+    /// @notice Each transition's payout, keyed by (batch << 32) | position: 0 if unclaimed, the
+    /// claim id plus one once claimed, CONVICTED once proven a lie.
+    mapping(uint256 => uint256) public payoutClaim;
+    /// @dev The batch of each exit claim, plus one; 0 for any other claim.
+    mapping(uint256 => uint64) internal exitBatch;
+
+    /// @notice Slashed QOR held outside the escrow, which pays for repairs after a conviction.
+    uint256 public reserve;
 
     bool public hatchOpen;
     uint64 public hatchOpenedAt;
-    uint64 public hatchInboxEnd;
-    bytes32 public hatchRoot;
-    mapping(address => bool) public hatchExited;
-    mapping(uint256 => bool) public refunded;
 
     event DepositQueued(
         uint64 indexed inboxIndex, address indexed depositor, uint256 amount, bytes32 commitment, bytes sealedOpening
@@ -136,17 +141,17 @@ contract ExitGovernor is Governor {
     event DataDemanded(uint64 indexed index, address indexed reader);
     event PlaintextRevealed(uint64 indexed index, bytes32 salt);
     event ExitClaimed(uint256 indexed claimId, uint64 indexed batchIndex, uint32 position);
-    event HatchOpened(uint64 batches, uint64 inboxEnd, bytes32 accountsRoot);
-    event HatchExitQueued(uint256 indexed claimId, address indexed account);
-    event DepositRefunded(uint256 indexed claimId, uint64 indexed inboxIndex);
+    event PayoutCorrected(uint256 indexed claimId, uint64 indexed batchIndex, uint32 position);
     event PromisePaid(uint256 indexed claimId, address indexed to, uint256 amount);
 
     error BadAmount();
+    error OverCapacity(uint256 room);
     error BadHeader();
     error Unbalanced(uint256 deposited, uint256 supply, uint256 exited);
     error InboxOverdue(uint64 inboxIndex);
     error NoSuchBatch(uint64 index);
     error NotFinal(uint64 index);
+    error NotVouched(uint64 index);
     error NotReader(address account);
     error ProofMismatch();
     error AlreadyClaimed();
@@ -155,12 +160,10 @@ contract ExitGovernor is Governor {
     error PlaintextMismatch();
     error NoRevealPending(uint64 index);
     error HatchIsOpen();
-    error HatchNotOpen();
-    error HatchNotDue();
-    error NoSuchEntry(uint64 inboxIndex);
     error BadKind(uint8 kind);
     error NotCourt();
     error NotOperators();
+    error NotHatch();
 
     constructor(Config memory c)
         payable
@@ -170,7 +173,7 @@ contract ExitGovernor is Governor {
     {
         if (address(c.adjudicator).code.length == 0) revert BadConfig();
         if (c.challengePeriod == 0 || c.slowPeriod < c.challengePeriod || c.revealWindow == 0) revert BadConfig();
-        if (c.inclusionDelay == 0 || c.takeoverDelay <= c.inclusionDelay || c.hatchDelay <= c.takeoverDelay) {
+        if (c.inclusionDelay == 0 || c.takeoverDelay <= c.inclusionDelay || c.hatch.hatchDelay() <= c.takeoverDelay) {
             revert BadConfig();
         }
         if (c.policyDelay == 0 || c.answerWindow == 0) revert BadConfig();
@@ -185,7 +188,6 @@ contract ExitGovernor is Governor {
         slowPeriod = c.slowPeriod;
         revealWindow = c.revealWindow;
         inclusionDelay = c.inclusionDelay;
-        hatchDelay = c.hatchDelay;
         policyDelay = c.policyDelay;
         minDeposit = c.minDeposit;
         minExit = c.minExit;
@@ -205,6 +207,9 @@ contract ExitGovernor is Governor {
         address court = address(new PromiseCourt(c.answerWindow, address(ops)));
         promiseCourt = court;
         ops.setCourt(court);
+        // The hatch is deployed first and names this contract; nothing can rebind it later.
+        if (address(c.hatch.governor()) != address(this) || c.hatch.adjudicator() != c.adjudicator) revert BadConfig();
+        hatch = c.hatch;
     }
 
     /// @notice QOR arrives here outside deposits only from bonds the operators contract gives up.
@@ -213,10 +218,13 @@ contract ExitGovernor is Governor {
     }
 
     /// @notice Deposit for the recipient a commitment names (SPEC.md section 7). The opening is
-    /// sealed to the operators and the readers; only the commitment is stored.
+    /// sealed to the operators and the readers; only the commitment is stored. The escrow takes no
+    /// more than the operators' bonds cover (Operators.depositRoom).
     function deposit(bytes32 commitment, bytes calldata sealedOpening) external payable {
         if (hatchOpen) revert HatchIsOpen();
         if (msg.value < minDeposit || msg.value % UQOR != 0) revert BadAmount();
+        uint256 room = operators.depositRoom();
+        if (msg.value > room) revert OverCapacity(room);
         uint64 index = uint64(inbox.length);
         inbox.push(
             Entry(msg.sender, Hashing.KIND_DEPOSIT, 0, uint64(block.timestamp), address(0), 0, msg.value, commitment)
@@ -366,7 +374,10 @@ contract ExitGovernor is Governor {
         TransitionContext memory ctx = TransitionContext(
             address(this), signingPrefix, _view(b, bt), entry, keyHash[txb.from], minExit, policyDelay
         );
-        _settle(b, adjudicator.checkTransition(ctx, t, pre, post, txb, first, second, pubkey));
+        (uint8 fraud, address payTo, uint256 payAmount) =
+            adjudicator.checkTransition(ctx, t, pre, post, txb, first, second, pubkey);
+        if (fraud == Fraud.WRONG_PAYOUT && isFinal(b)) _convictPayout(b, t.index, payTo, payAmount);
+        else _settle(b, fraud);
     }
 
     /// @notice Prove the transitions do not chain from prevState to postState, or that a leaf is empty.
@@ -399,61 +410,35 @@ contract ExitGovernor is Governor {
         _reject(b, Fraud.UNREVEALED);
     }
 
-    /// @notice Queue the payout recorded in a final batch's transition. Anyone may call it; the
+    /// @notice Queue the payout recorded in a final batch's transition, once a bonded operator other
+    /// than its signer has vouched for the batch, or the hatch is open. Anyone may call it; the
     /// payout goes to the address the exit named, and the claim does not reveal who paid.
     function claimPayout(uint64 b, Opening calldata t) external returns (uint256 claimId) {
         if (!isFinal(b)) revert NotFinal(b);
+        if (b >= attestedCount && !hatchOpen) revert NotVouched(b);
         Batch storage bt = batches[b];
         if (t.payAmount == 0) revert NothingToClaim();
         if (adjudicator.openingRoot(t, bt.txCount) != bt.transitionsRoot) revert ProofMismatch();
         uint256 key = (uint256(b) << 32) | t.index;
-        if (payoutClaimed[key]) revert AlreadyClaimed();
-        payoutClaimed[key] = true;
-        claimId = _queuePayout(t.payTo, t.payAmount);
+        if (payoutClaim[key] != 0) revert AlreadyClaimed();
+        claimId = _queueExit(b, t.payTo, t.payAmount);
+        payoutClaim[key] = claimId + 1;
         emit ExitClaimed(claimId, b, t.index);
     }
 
-    /// @notice Close the rollup when no operator has taken an inbox entry for hatchDelay and every
-    /// live batch is final. The last sequencer's bond then pays for carrying the accounts out.
-    /// Anyone may call it.
-    function openHatch() external {
-        if (hatchOpen) revert HatchIsOpen();
-        uint64 next = headInboxEnd();
-        if (next >= inbox.length || block.timestamp < inbox[next].time + hatchDelay) revert HatchNotDue();
-        if (batchCount > 0 && !isFinal(batchCount - 1)) revert NotFinal(batchCount - 1);
-        hatchOpen = true;
-        hatchOpenedAt = uint64(block.timestamp);
-        hatchInboxEnd = next;
-        bytes32 root = batchCount == 0 ? bytes32(0) : batches[batchCount - 1].accountsRoot;
-        hatchRoot = root;
+    /// @notice The hatch opened because every operator stopped: the last sequencer's bond goes to
+    /// the hatch pool. Only the hatch.
+    function closeByHatch() external {
+        if (msg.sender != address(hatch)) revert NotHatch();
+        _openHatch();
         operators.closeOut();
-        emit HatchOpened(batchCount, next, root);
     }
 
-    /// @notice Queue an account's whole balance in the hatch state, paid to the account itself. Its
-    /// policy does not apply: the money can only go to the account's own address. The caller is
-    /// paid from the hatch pool.
-    function hatchExit(AccountProof calldata p) external returns (uint256 claimId) {
-        if (!hatchOpen) revert HatchNotOpen();
-        if (hatchExited[p.account] || p.balance == 0) revert NothingToClaim();
-        if (adjudicator.accountsRootOf(p) != hatchRoot) revert ProofMismatch();
-        hatchExited[p.account] = true;
-        claimId = _queuePayout(p.account, p.balance);
-        emit HatchExitQueued(claimId, p.account);
-        operators.rewardHatch(msg.sender);
-    }
-
-    /// @notice Queue the refund of a deposit no batch consumed before the hatch opened. The caller
-    /// is paid from the hatch pool.
-    function refundDeposit(uint64 k) external returns (uint256 claimId) {
-        if (!hatchOpen) revert HatchNotOpen();
-        if (k < hatchInboxEnd || k >= inbox.length) revert NoSuchEntry(k);
-        Entry storage e = inbox[k];
-        if (e.kind != Hashing.KIND_DEPOSIT || refunded[k]) revert NothingToClaim();
-        refunded[k] = true;
-        claimId = _queuePayout(e.account, e.amount);
-        emit DepositRefunded(claimId, k);
-        operators.rewardHatch(msg.sender);
+    /// @notice Queue a hatch exit or refund, and pay its caller from the hatch pool. Only the hatch.
+    function queueByHatch(address to, uint256 amount, address caller) external returns (uint256 claimId) {
+        if (msg.sender != address(hatch)) revert NotHatch();
+        claimId = _queuePayout(to, amount);
+        operators.rewardHatch(caller);
     }
 
     /// @notice Pay a broken promise from its signer's bond, through the queue. Only the promise court.
@@ -525,10 +510,11 @@ contract ExitGovernor is Governor {
         return BatchView(prev, bt.postState, bt.transitionsRoot, bt.txCount, bt.inboxStart, bt.inboxEnd, bt.time);
     }
 
-    /// @dev Drops a wrong batch that is not final; convicts one that is.
+    /// @dev Drops a wrong batch that is not final. One that is final lied about the state, since a
+    /// payout lie goes to _convictPayout: the rollup closes at the batch before it.
     function _settle(uint64 b, uint8 fraud) internal {
         if (fraud == Fraud.NONE) revert NoFraud();
-        if (isFinal(b)) _convict(b, fraud);
+        if (isFinal(b)) _close(b, fraud);
         else _reject(b, fraud);
     }
 
@@ -541,35 +527,84 @@ contract ExitGovernor is Governor {
     }
 
     /// @dev Drops batch b and every later batch, and slashes the bonds of b's signer and voucher.
-    function _reject(uint64 b, uint8 reason) internal {
+    function _drop(uint64 b) internal returns (uint256 slashed) {
         Batch storage bt = batches[b];
-        uint256 slashed = operators.slash(bt.signer, bt.attester);
+        slashed = operators.slash(bt.signer, bt.attester);
         batchCount = b;
         if (blockedFrom >= b) blockedFrom = NONE;
         if (attestedCount > b) attestedCount = b;
+    }
+
+    function _reject(uint64 b, uint8 reason) internal {
+        uint256 slashed = _drop(b);
         emit BatchRejected(b, msg.sender, reason, slashed);
         _share(slashed);
     }
 
-    /// @dev A final batch proven wrong stays, since later batches build on it and may be paid out,
-    /// but its signer and voucher are slashed and payouts freeze so the watchers can veto its claims.
-    function _convict(uint64 b, uint8 reason) internal {
-        if (convicted[b]) revert AlreadyConvicted(b);
-        convicted[b] = true;
+    /// @dev A final batch lied about the state, so nobody can build on it. It and every later batch
+    /// are dropped and their unpaid exit claims voided; the reserve backs the balances before it,
+    /// and the hatch opens there.
+    function _close(uint64 b, uint8 reason) internal {
+        if (hatchOpen) revert HatchIsOpen();
+        uint256 slashed = _drop(b);
+        voidFrom = b;
+        emit BatchConvicted(b, msg.sender, reason, slashed);
+        _share(slashed);
+        _restore(reserve);
+        _openHatch();
+        hatch.closeAt();
+    }
+
+    /// @dev A final batch's transition paid the wrong destination or amount; its state is honest, so
+    /// the batch stays. The lie's claim is voided, what it already paid is made good from the
+    /// reserve, and the right payout is queued.
+    function _convictPayout(uint64 b, uint32 index, address payTo, uint256 payAmount) internal {
+        uint256 key = (uint256(b) << 32) | index;
+        uint256 lie = payoutClaim[key];
+        if (lie == CONVICTED) revert AlreadyConvicted(b);
+        payoutClaim[key] = CONVICTED;
         Batch storage bt = batches[b];
         uint256 slashed = operators.slash(bt.signer, bt.attester);
         _freeze();
-        emit BatchConvicted(b, msg.sender, reason, slashed);
+        emit BatchConvicted(b, msg.sender, Fraud.WRONG_PAYOUT, slashed);
         _share(slashed);
+        if (lie != 0) {
+            _voidClaim(lie - 1);
+            _restore(claims[lie - 1].paid);
+        }
+        if (payAmount > 0) emit PayoutCorrected(_queueExit(b, payTo, payAmount), b, index);
     }
 
-    /// @dev Half of a slashed amount to the challenger, half into the escrow.
+    function _queueExit(uint64 b, address to, uint256 amount) internal returns (uint256 claimId) {
+        claimId = _queuePayout(to, amount);
+        exitBatch[claimId] = b + 1;
+    }
+
+    function _isVoid(uint256 claimId) internal view override returns (bool) {
+        uint64 b = exitBatch[claimId];
+        return b != 0 && b - 1 >= voidFrom;
+    }
+
+    function _openHatch() internal {
+        hatchOpen = true;
+        hatchOpenedAt = uint64(block.timestamp);
+    }
+
+    /// @dev Half of a slashed amount to the challenger, half to the reserve.
     function _share(uint256 slashed) internal {
         uint256 reward = slashed / 2;
-        _addToEscrow(slashed - reward);
+        reserve += slashed - reward;
         if (reward > 0) {
             (bool ok,) = msg.sender.call{value: reward, gas: 30_000}("");
             if (!ok) owed[msg.sender] += reward;
         }
+    }
+
+    /// @dev Moves up to `amount` from the reserve into the escrow.
+    function _restore(uint256 amount) internal {
+        uint256 r = reserve;
+        if (amount > r) amount = r;
+        reserve = r - amount;
+        _addToEscrow(amount);
     }
 }

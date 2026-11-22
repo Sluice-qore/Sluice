@@ -47,6 +47,7 @@ contract Operators {
     address public sequencer;
     /// @notice The first sequencer and every watcher.
     mapping(address => bool) public isOperator;
+    address[] public operatorList;
     mapping(address => uint256) public bondOf;
     /// @notice When each operator was last replaced as the active sequencer.
     mapping(address => uint64) public replacedAt;
@@ -111,8 +112,11 @@ contract Operators {
         slowPeriod = slow;
         sequencer = first;
         isOperator[first] = true;
+        operatorList.push(first);
         for (uint256 i; i < watchers.length; ++i) {
+            if (isOperator[watchers[i]]) continue;
             isOperator[watchers[i]] = true;
+            operatorList.push(watchers[i]);
         }
         if (msg.value > 0) {
             bondOf[first] = msg.value;
@@ -134,6 +138,28 @@ contract Operators {
 
     function bonded(address operator) public view returns (bool) {
         return isOperator[operator] && bondOf[operator] >= minBond();
+    }
+
+    /// @notice How much more the escrow may take before the minimum bond passes the second-largest
+    /// operator bond. Deposits stop there, so one operator can always sequence while another
+    /// vouches or takes over; operators widen it by bonding more.
+    function depositRoom() external view returns (uint256) {
+        uint256 top;
+        uint256 cover;
+        for (uint256 i; i < operatorList.length; ++i) {
+            uint256 b = bondOf[operatorList[i]];
+            if (b > top) (top, cover) = (b, top);
+            else if (b > cover) cover = b;
+        }
+        if (cover < bondFloor) return 0;
+        if (bondBps == 0) return type(uint256).max;
+        uint256 limit = (cover * 10_000) / bondBps;
+        uint256 escrow = governor.escrow();
+        return limit > escrow ? limit - escrow : 0;
+    }
+
+    function operatorCount() external view returns (uint256) {
+        return operatorList.length;
     }
 
     /// @notice Add to an operator's bond. Anyone may pay.

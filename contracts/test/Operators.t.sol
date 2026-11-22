@@ -281,7 +281,7 @@ contract OperatorsTest is Harness {
         fundedAndFinal(2 ether, 1 ether);
         forceExitAs(alice, alice, 1 ether, 0);
         vm.warp(block.timestamp + 7200);
-        gov.openHatch();
+        hatch.open();
         assertEq(ops.bondOf(seq), 0);
         assertEq(ops.hatchPool(), BOND);
         vm.expectRevert(Operators.BondLocked.selector);

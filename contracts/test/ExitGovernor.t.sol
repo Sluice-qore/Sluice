@@ -3,6 +3,7 @@ pragma solidity ^0.8.28;
 
 import {Adjudicator} from "../src/Adjudicator.sol";
 import {ExitGovernor} from "../src/ExitGovernor.sol";
+import {Hatch} from "../src/Hatch.sol";
 import {Operators} from "../src/Operators.sol";
 import {Governor} from "../src/governor/Governor.sol";
 import {PQKeys} from "../src/governor/PQKeys.sol";
@@ -49,23 +50,43 @@ contract ExitGovernorTest is Harness {
     function test_constructor_refusesInconsistentParameters() public {
         ExitGovernor.Config memory c = config();
         c.slowPeriod = c.challengePeriod - 1;
+        c.hatch = hatchFor(HATCH_DELAY, adjudicator);
         vm.expectRevert(Governor.BadConfig.selector);
         new ExitGovernor(c);
 
         c = config();
-        c.hatchDelay = c.inclusionDelay;
+        c.hatch = hatchFor(c.inclusionDelay, adjudicator);
         vm.expectRevert(Governor.BadConfig.selector);
         new ExitGovernor(c);
 
         c = config();
         c.minExit = 0;
+        c.hatch = hatchFor(HATCH_DELAY, adjudicator);
         vm.expectRevert(Governor.BadConfig.selector);
         new ExitGovernor(c);
 
         c = config();
         c.chainId = "qorechain diana";
+        c.hatch = hatchFor(HATCH_DELAY, adjudicator);
         vm.expectRevert(PQKeys.BadChainId.selector);
         new ExitGovernor(c);
+    }
+
+    /// The hatch is deployed first, so the governor checks that it names this governor and its
+    /// adjudicator: a hatch bound to anything else could never be rebound.
+    function test_constructor_refusesAHatchForAnotherGovernor() public {
+        ExitGovernor.Config memory c = config();
+        c.hatch = new Hatch(address(gov), HATCH_DELAY, adjudicator);
+        vm.expectRevert(Governor.BadConfig.selector);
+        new ExitGovernor(c);
+
+        c.hatch = hatchFor(HATCH_DELAY, new Adjudicator());
+        vm.expectRevert(Governor.BadConfig.selector);
+        new ExitGovernor(c);
+
+        c.hatch = hatchFor(HATCH_DELAY, adjudicator);
+        ExitGovernor g = new ExitGovernor(c);
+        assertEq(address(g.hatch()), address(c.hatch));
     }
 
     function test_bindKey_anyoneMayBindARegisteredKey() public {
@@ -416,7 +437,7 @@ contract ExitGovernorTest is Harness {
 
     // Fraud proofs
 
-    function test_fraud_aMintedBalanceIsRejectedAndTheBondSplit() public {
+    function test_fraud_aMintedBalanceIsRejectedAndTheBondSplitWithTheReserve() public {
         fundedAndFinal(2 ether, 1 ether);
         Step memory t = stepTransfer(alice, bob, 1 ether);
         _touch(seq);
@@ -432,7 +453,8 @@ contract ExitGovernorTest is Harness {
         assertEq(gov.batchCount(), 1);
         assertEq(ops.bondOf(seq), 0);
         assertEq(challenger.balance - before, 5 ether);
-        assertEq(gov.escrow(), 3 ether + 5 ether);
+        assertEq(gov.escrow(), 3 ether, "a slash leaves the escrow alone");
+        assertEq(gov.reserve(), 5 ether);
     }
 
     function test_fraud_totalsThatBalanceButAreWrong() public {
@@ -571,8 +593,10 @@ contract ExitGovernorTest is Harness {
     }
 
     /// A final batch proven wrong stays, but its signer and voucher are slashed and payouts freeze.
-    function test_challenge_convictsAFinalBatch() public {
+    function test_challenge_aFinalStateLieClosesTheRollupBeforeIt() public {
         fundedAndFinal(2 ether, 1 ether);
+        bytes32 sound = gov.getBatch(0).accountsRoot;
+        uint64 soundInboxEnd = gov.getBatch(0).inboxEnd;
         Step memory t = stepTransfer(alice, bob, 1 ether);
         t.post.accountsRoot = keccak256("minted");
         Built memory b = build(one(t));
@@ -587,17 +611,21 @@ contract ExitGovernorTest is Harness {
 
         vm.expectEmit(address(gov));
         emit ExitGovernor.BatchConvicted(1, challenger, Fraud.WRONG_POST_STATE, 2 * BOND);
+        vm.expectEmit(address(hatch));
+        emit Hatch.HatchOpened(1, soundInboxEnd, sound);
         vm.prank(challenger);
         gov.challengeTransition(1, o, t.pre, t.post, t.body, t.first, t.second, key);
-        assertEq(gov.batchCount(), 2, "the batch stays");
-        assertTrue(gov.isFinal(1));
+        assertEq(gov.batchCount(), 1, "the lie and everything after it are gone");
+        assertTrue(gov.hatchOpen());
+        assertEq(hatch.root(), sound);
         assertEq(ops.bondOf(seq), 0);
         assertEq(ops.bondOf(w1), 0);
         assertEq(challenger.balance - before, BOND);
-        assertEq(gov.escrow() - escrowBefore, BOND);
-        assertGt(gov.frozenUntil(), block.timestamp);
+        assertEq(gov.escrow() - escrowBefore, BOND, "the reserve backs the balances that remain");
+        assertEq(gov.reserve(), 0);
+        assertEq(ops.hatchPool(), 0, "no bond is forfeited to the pool: the slash already paid");
 
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.AlreadyConvicted.selector, 1));
+        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoSuchBatch.selector, 1));
         vm.prank(challenger);
         gov.challengeTransition(1, o, t.pre, t.post, t.body, t.first, t.second, key);
     }
@@ -827,12 +855,12 @@ contract ExitGovernorTest is Harness {
 
     function test_hatch_staysShutWhileTheSequencerKeepsUp() public {
         fundedAndFinal(2 ether, 1 ether);
-        vm.expectRevert(ExitGovernor.HatchNotDue.selector);
-        gov.openHatch();
+        vm.expectRevert(Hatch.HatchNotDue.selector);
+        hatch.open();
         forceExitAs(alice, dave, 1 ether, 0);
         vm.warp(block.timestamp + 7199);
-        vm.expectRevert(ExitGovernor.HatchNotDue.selector);
-        gov.openHatch();
+        vm.expectRevert(Hatch.HatchNotDue.selector);
+        hatch.open();
     }
 
     function test_hatch_waitsForTheLastBatchToBeFinal() public {
@@ -840,10 +868,10 @@ contract ExitGovernorTest is Harness {
         submit(build(one(stepTransfer(alice, bob, 1 ether))));
         forceExitAs(alice, dave, 0.5 ether, 1);
         vm.warp(block.timestamp + 7200);
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotFinal.selector, 1));
-        gov.openHatch();
+        vm.expectRevert(abi.encodeWithSelector(Hatch.NotFinal.selector, 1));
+        hatch.open();
         vm.warp(block.timestamp + 86400);
-        gov.openHatch();
+        hatch.open();
         assertTrue(gov.hatchOpen());
     }
 
@@ -859,9 +887,9 @@ contract ExitGovernorTest is Harness {
         uint64 k = depositAs(carol, 1 ether);
         forceExitAs(alice, dave, 1 ether, 1);
         vm.warp(block.timestamp + 7200);
-        gov.openHatch();
-        assertEq(gov.hatchRoot(), accountsRoot());
-        assertEq(gov.hatchInboxEnd(), k);
+        hatch.open();
+        assertEq(hatch.root(), accountsRoot());
+        assertEq(hatch.inboxEnd(), k);
 
         _refusedAfterTheHatch(b);
 
@@ -870,20 +898,20 @@ contract ExitGovernorTest is Harness {
         uint256 aliceBefore = alice.balance;
         uint256 bobBefore = bob.balance;
         uint256 carolBefore = carol.balance;
-        gov.hatchExit(pa);
-        vm.expectRevert(Governor.NothingToClaim.selector);
-        gov.hatchExit(pa);
+        hatch.hatchExit(pa);
+        vm.expectRevert(Hatch.NothingToClaim.selector);
+        hatch.hatchExit(pa);
         pb.balance += 1 ether;
-        vm.expectRevert(ExitGovernor.ProofMismatch.selector);
-        gov.hatchExit(pb);
+        vm.expectRevert(Hatch.ProofMismatch.selector);
+        hatch.hatchExit(pb);
         pb.balance -= 1 ether;
-        gov.hatchExit(pb);
+        hatch.hatchExit(pb);
 
-        gov.refundDeposit(k);
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NoSuchEntry.selector, 0));
-        gov.refundDeposit(0);
-        vm.expectRevert(Governor.NothingToClaim.selector);
-        gov.refundDeposit(k + 1);
+        hatch.refundDeposit(k);
+        vm.expectRevert(abi.encodeWithSelector(Hatch.NoSuchEntry.selector, 0));
+        hatch.refundDeposit(0);
+        vm.expectRevert(Hatch.NothingToClaim.selector);
+        hatch.refundDeposit(k + 1);
 
         gov.claimPayout(1, opening(b, e, 1));
         drain();
