@@ -1,9 +1,10 @@
 import { randomBytes } from "node:crypto";
-import { bytesToHex, hexToBytes, parseEventLogs } from "viem";
+import { bytesToHex, encodeFunctionData, hexToBytes, parseEventLogs } from "viem";
 import type { Hex } from "viem";
 import {
   batchText,
   draftBatch,
+  exitGovernorAbi,
   exitText,
   finishHeader,
   InvalidTx,
@@ -35,6 +36,18 @@ import { Sessions } from "./signin.js";
 
 /** How long a promise gives the sequencer to include a transfer. */
 const PROMISE_SECONDS = 120n;
+/**
+ * The testnet RPC sits behind a filter that refuses any request over 128 KiB, which a signed
+ * transaction reaches at about 65,400 bytes of calldata. Every user transaction carries its
+ * 4,627-byte ML-DSA-87 signature in the sealed data, so a batch stops here before maxTxsPerBatch.
+ */
+const MAX_CALLDATA = 64_000;
+/**
+ * Signed transfers a batch carries within MAX_CALLDATA, as measured on diana: 7,972 bytes for the
+ * header and the signer's key and signature, 1,632 for each ML-KEM recipient, and 5,184 for each
+ * transfer, nearly all of it the sender's signature. Five recipients leave room for nine.
+ */
+const transfersPerBatch = (recipients: number) => Math.max(1, Math.floor((MAX_CALLDATA - 7_972 - 1_632 * recipients) / 5_184));
 // Standbys act on the same chain state. Each waits this much longer than the one before it in the
 // operator list, so the first one's takeover lands before the next one looks.
 const STAGGER_MS = 20_000;
@@ -157,15 +170,41 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
    * A signed promise to include the transfer by the batch after next and within two minutes, if
    * this operator's bond still covers everything it promised (SPEC section 14); null otherwise.
    */
+  /**
+   * The largest batch that fits both maxTxsPerBatch and MAX_CALLDATA: when the calldata is too
+   * large, it drafts again with fewer transitions, in proportion, until it fits.
+   */
+  function fitBatch(args: { index: bigint; inboxStart: bigint; inbox: InboxEntry[]; salt: Hex; time: bigint }) {
+    const pubkey = bytesToHex(me.pq.publicKey);
+    let limit = maxTxs;
+    for (;;) {
+      const next = ledger.state.clone();
+      const inbox = args.inbox.slice(0, limit);
+      const draft = draftBatch(next, keys.rules(), { ...args, inbox, txs: pool, maxTxs: limit, blind });
+      const sealed = sealBatch(d.rollup, args.index, kemKeys, args.salt, draft.plaintext);
+      const header = finishHeader(draft, sealed);
+      const signature = signText(me.pq, diana.chainId, batchText(d.rollup, header));
+      const size = (encodeFunctionData({ abi: exitGovernorAbi, functionName: "submitBatch", args: [header, pubkey, signature, sealed] }).length - 2) / 2;
+      if (size <= MAX_CALLDATA || draft.steps.length <= 1) return { next, draft, sealed, header, signature, size, fromInbox: inbox.length };
+      limit = Math.min(draft.steps.length - 1, Math.floor((draft.steps.length * MAX_CALLDATA) / size));
+    }
+  }
+
+  /**
+   * A promise counts the transactions ahead of this one in the pool: each batch takes at most
+   * transfersPerBatch of them, one batch per tick, and one more batch is allowed for a tick
+   * already under way or deposits that take room first.
+   */
   async function promise(tx: UserTx) {
     const bond = (await readOps(ops, "bondOf", [me.evm])) as bigint;
     if (exposure() + tx.amount > bond) return null;
+    const ahead = BigInt(Math.floor((pool.length - 1) / Math.min(maxTxs, transfersPerBatch(kemKeys.length))));
     const p: Promised = {
       txHash: txHash(d.rollup, tx, userBody(tx)),
       to: tx.to,
       amount: tx.amount,
-      batch: ledger.next + 1n,
-      by: nowSeconds() + PROMISE_SECONDS,
+      batch: ledger.next + 1n + ahead,
+      by: nowSeconds() + PROMISE_SECONDS + (ahead * BigInt(intervalMs)) / 1000n,
     };
     promised.set(p.txHash, p);
     const text = promiseText(d.rollup, me.evm, p.txHash, p.to, p.amount, p.batch, p.by);
@@ -301,12 +340,8 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
       const headTime = index === 0n ? 0n : ledger.saved(index - 1n)!.header.time;
       const time = block.timestamp > headTime ? block.timestamp : headTime;
       const salt = bytesToHex(randomBytes(32));
-      const next = ledger.state.clone();
-      const draft = draftBatch(next, keys.rules(), { index, inboxStart, inbox, txs: pool, salt, maxTxs, time, blind });
+      const { next, draft, sealed, header, signature, size, fromInbox } = fitBatch({ index, inboxStart, inbox, salt, time });
       for (const r of draft.rejected) log(`dropped tx from ${r.tx.from}: ${r.reason}`);
-      const sealed = sealBatch(d.rollup, index, kemKeys, salt, draft.plaintext);
-      const header = finishHeader(draft, sealed);
-      const signature = signText(me.pq, diana.chainId, batchText(d.rollup, header));
 
       const receipt = await send(() => write(me, d.rollup, "submitBatch", [header, bytesToHex(me.pq.publicKey), signature, sealed]));
       ledger.append({ header, salt, plaintext: draft.plaintext }, next);
@@ -314,7 +349,7 @@ export async function runSequencer(name: string, port: number, intervalMs: numbe
       pool = pool.filter((tx) => !included.has(tx) && !draft.rejected.some((r) => r.tx === tx));
       // A promise whose transfer is in a submitted batch no longer counts against the bond.
       for (const s of draft.steps) promised.delete(s.txHash);
-      log(`batch ${index}: ${draft.steps.length} transitions (${inbox.length} from the inbox), time ${time}, supply ${header.supply}, exited ${header.exited}, block ${receipt.blockNumber}, tx ${receipt.transactionHash}`);
+      log(`batch ${index}: ${draft.steps.length} transitions (${fromInbox} from the inbox), ${size} bytes of calldata, time ${time}, supply ${header.supply}, exited ${header.exited}, block ${receipt.blockNumber}, tx ${receipt.transactionHash}`);
     } catch (e) {
       log(`tick failed: ${errorText(e)}`);
     } finally {
