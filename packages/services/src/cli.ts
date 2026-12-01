@@ -111,7 +111,7 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   process [steps] [payer]         pay queued claims from the budget, from the sequencer's account or another
   bond <payer> <operator> <QOR>   add to an operator's bond
   takeover <operator>             take over as sequencer, once the active one is silent or unbonded
-  withdraw-bond <operator>        pay a replaced operator its bond, once nothing it signed can cost it
+  withdraw-bond <operator> [payer]  pay an operator its bond, once nothing it signed or vouched for can cost it
   alarm <watcher> <batch> <reason 1|2|3>   freeze payouts with a signed alarm
   resume                          lift the freeze with both watchers' signatures
   veto <claim>                    while frozen, drop one queued claim with both watchers' signatures
@@ -439,7 +439,7 @@ async function main(argv: string[]) {
     case "withdraw-bond": {
       const d = loadDeployment();
       const op = await address(need(args[0], "operator"));
-      const r = await writeOps(await loadActor("sequencer"), d.operators!, "withdrawBond", [op]);
+      const r = await writeOps(await loadActor(args[1] ?? "sequencer"), d.operators!, "withdrawBond", [op]);
       console.log(`paid ${op} its bond: ${r.transactionHash}`);
       return;
     }

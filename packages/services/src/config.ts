@@ -95,8 +95,9 @@ export function windowTargets(): Address[] {
   return readdirSync(dir)
     .filter((f) => f.endsWith(".json"))
     .map((f) => JSON.parse(readFileSync(resolve(dir, f), "utf8")) as Deployment)
-    // Older versions are wound down from their own tags, with their own windows.
-    .filter((d) => d.version >= 5)
+    // Older versions are stopped or wound down from their own tags, with their own windows; a
+    // window lists at most 16 targets, and three version 7 deployments need 12.
+    .filter((d) => d.version >= 7)
     .flatMap((d) => [d.rollup, d.promiseCourt, d.operators, d.hatch].filter((a): a is Address => a !== undefined))
     .sort();
 }

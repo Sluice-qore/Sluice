@@ -1,5 +1,5 @@
 // One command for a reviewer, with no keys: runs the test suites, then reads the live chain to check
-// the version 6 and version 5 deployments, the receipts in evidence/, and every transaction EVIDENCE.md cites.
+// the version 7 and version 6 deployments, the receipts in evidence/, and every transaction EVIDENCE.md cites.
 // Ends in PASS or FAIL. Usage: pnpm judge [--no-tests]
 import { spawnSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -97,6 +97,44 @@ async function deployment(name: string) {
   const operators = new Set([d.sequencer, ...d.watchers].map((a) => a.toLowerCase()));
   check("every live batch was signed by an operator", [...signers].every((s) => operators.has(s)), `signers: ${[...signers].join(", ") || "none yet"}`);
   return d;
+}
+
+async function history(d: Deployment) {
+  const head = await publicClient.getBlockNumber({ cacheTime: 0 });
+  const [rollupLogs, hatchLogs] = await Promise.all([
+    getLogsChunked(publicClient, d.rollup, BigInt(d.deployBlock), head),
+    getLogsChunked(publicClient, d.hatch!, BigInt(d.deployBlock), head),
+  ]);
+  return {
+    submitted: parseEventLogs({ abi: exitGovernorAbi, logs: rollupLogs, eventName: "BatchSubmitted" }),
+    convicted: parseEventLogs({ abi: exitGovernorAbi, logs: rollupLogs, eventName: "BatchConvicted" }),
+    voided: parseEventLogs({ abi: exitGovernorAbi, logs: rollupLogs, eventName: "ClaimVoided" }),
+    opened: parseEventLogs({ abi: hatchAbi, logs: hatchLogs, eventName: "HatchOpened" }),
+    exits: parseEventLogs({ abi: hatchAbi, logs: hatchLogs, eventName: "HatchExitQueued" }),
+  };
+}
+
+/** What version 7 adds (SPEC sections 11, 15): only a vouched batch is settled, and the hatch state is always one. */
+async function vouchedOnly(alone: Deployment, colluders: Deployment) {
+  section("What the version 7 drill deployments' histories show");
+  const a = await history(alone);
+  const first = a.opened[0];
+  const signed = first ? a.submitted.filter((e) => e.blockNumber < first.blockNumber).reduce((n, e) => (e.args.index + 1n > n ? e.args.index + 1n : n), 0n) : 0n;
+  check(
+    "a sequencer lying alone: the hatch opened at the newest vouched batch, and the batches nobody vouched for were dropped",
+    first !== undefined && a.convicted.length === 0 && first.args.batches < signed,
+    first ? `${signed} batches signed, hatch state batch ${first.args.batches - 1n}` : "the hatch has not opened",
+  );
+  const c = await history(colluders);
+  const [opened, moved] = c.opened;
+  check(
+    "two operators colluding: a state lie was convicted after the hatch opened at it, and the hatch moved back",
+    opened !== undefined && moved !== undefined && moved.args.batches < opened.args.batches,
+    opened && moved ? `hatch state batch ${opened.args.batches - 1n}, then ${moved.args.batches - 1n}` : `${c.opened.length} hatch openings`,
+  );
+  const voided = new Set(c.voided.map((e) => e.args.claimId));
+  const taken = c.exits.filter((e) => moved !== undefined && e.blockNumber < moved.blockNumber);
+  check("a hatch exit taken from the lying state was voided", taken.length > 0 && taken.every((e) => voided.has(e.args.claimId)), `${taken.length} taken`);
 }
 
 /** What version 6 adds (SPEC sections 11, 13, 15): lies that went final, and the repairs. */
@@ -209,13 +247,16 @@ async function evidence() {
 }
 
 if (!process.argv.includes("--no-tests")) tests();
-const main = await deployment("diana-v6");
-const drill = await deployment("diana-v6-drill");
-const v5 = await deployment("diana-v5");
+const main = await deployment("diana-v7");
+const drill = await deployment("diana-v7-drill");
+const alone = await deployment("diana-v7-alone");
+const v6 = await deployment("diana-v6");
+const v6drill = await deployment("diana-v6-drill");
 const v5drill = await deployment("diana-v5-drill");
-await afterTheLie(drill);
+await vouchedOnly(alone, drill);
+await afterTheLie(v6drill);
 await drillHistory(v5drill);
-await receipts([main, drill, v5, v5drill]);
+await receipts([main, drill, alone, v6, v6drill]);
 await evidence();
 
 const failed = results.filter((r) => !r.ok);

@@ -21,6 +21,7 @@ import {
   signText,
   stateDigest,
   headerState,
+  ZERO32,
 } from "@exitgov/core";
 import type { Address, BatchHeader, Opening, Verdict } from "@exitgov/core";
 import { errorText, getLogs, publicClient, read, readHatch, readOps, write, writeCourt, writeHatch, writeOps } from "./chain.js";
@@ -445,6 +446,14 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
    * honestly record, so it raises an alarm instead and the watchers can veto it.
    */
   const payableSteps = async (): Promise<bigint> => {
+    // A hatch exit pays a balance in the hatch state, which this watchtower cannot account for
+    // claim by claim: pay none until the hatch state is one it verified, or a lie could be paid
+    // before it is convicted and the hatch moves back.
+    if ((await read(d.rollup, "hatchOpen")) as boolean) {
+      const [root, standing] = (await Promise.all([readHatch(hatchAt, "root"), readHatch(hatchAt, "batches")])) as [Hex, bigint];
+      const mine = standing === 0n ? ZERO32 : snapshots.get(standing - 1n)?.opening().accountsRoot;
+      if (mine !== root) return 0n;
+    }
     const [head, count] = (await Promise.all([read(d.rollup, "queueHead"), read(d.rollup, "claimCount")])) as [bigint, bigint];
     let steps = 0n;
     for (let i = head; i < count && steps < 16n; i++, steps++) {
@@ -534,8 +543,9 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     await keeper().catch((e: unknown) => log(`keeper failed: ${errorText(e)}`));
     setTimeout(runKeeper, untilMySlot() || KEEPER_EVERY_MS);
   };
-  setTimeout(runKeeper, untilMySlot());
+  // The keeper acts on what the replay found, so it starts once the history is replayed.
   await tick();
+  setTimeout(runKeeper, untilMySlot());
 }
 
 /** Sends the contract call that matches a verdict. */
