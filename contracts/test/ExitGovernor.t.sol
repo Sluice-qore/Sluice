@@ -863,16 +863,25 @@ contract ExitGovernorTest is Harness {
         hatch.open();
     }
 
-    function test_hatch_waitsForTheLastBatchToBeFinal() public {
+    /// A full batch may leave an overdue entry waiting, so the hatch can be due while the newest
+    /// vouched batch is not yet final.
+    function test_hatch_waitsForTheNewestVouchedBatchToBeFinal() public {
+        ExitGovernor.Config memory c = config();
+        c.maxTxsPerBatch = 2;
+        deploy(c);
         fundedAndFinal(2 ether, 1 ether);
-        submit(build(one(stepTransfer(alice, bob, 1 ether))));
-        forceExitAs(alice, dave, 0.5 ether, 1);
-        vm.warp(block.timestamp + 7200);
+        uint64 k1 = depositAs(carol, 1 ether);
+        uint64 k2 = depositAs(carol, 1 ether);
+        depositAs(carol, 1 ether);
+        vm.warp(block.timestamp + 6000);
+        submit(build(two(stepInbox(k1), stepInbox(k2))));
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 1200);
         vm.expectRevert(abi.encodeWithSelector(Hatch.NotFinal.selector, 1));
         hatch.open();
-        vm.warp(block.timestamp + 86400);
+        vm.warp(block.timestamp + 2400);
         hatch.open();
-        assertTrue(gov.hatchOpen());
+        assertEq(hatch.batches(), 2);
     }
 
     function test_hatch_everyBalanceLeavesThroughTheBudget() public {

@@ -376,7 +376,7 @@ contract ExitGovernor is Governor {
         );
         (uint8 fraud, address payTo, uint256 payAmount) =
             adjudicator.checkTransition(ctx, t, pre, post, txb, first, second, pubkey);
-        if (fraud == Fraud.WRONG_PAYOUT && isFinal(b)) _convictPayout(b, t.index, payTo, payAmount);
+        if (fraud == Fraud.WRONG_PAYOUT && _settled(b)) _convictPayout(b, t.index, payTo, payAmount);
         else _settle(b, fraud);
     }
 
@@ -411,11 +411,11 @@ contract ExitGovernor is Governor {
     }
 
     /// @notice Queue the payout recorded in a final batch's transition, once a bonded operator other
-    /// than its signer has vouched for the batch, or the hatch is open. Anyone may call it; the
-    /// payout goes to the address the exit named, and the claim does not reveal who paid.
+    /// than its signer has vouched for the batch. Anyone may call it; the payout goes to the address
+    /// the exit named, and the claim does not reveal who paid.
     function claimPayout(uint64 b, Opening calldata t) external returns (uint256 claimId) {
         if (!isFinal(b)) revert NotFinal(b);
-        if (b >= attestedCount && !hatchOpen) revert NotVouched(b);
+        if (b >= attestedCount) revert NotVouched(b);
         Batch storage bt = batches[b];
         if (t.payAmount == 0) revert NothingToClaim();
         if (adjudicator.openingRoot(t, bt.txCount) != bt.transitionsRoot) revert ProofMismatch();
@@ -426,18 +426,23 @@ contract ExitGovernor is Governor {
         emit ExitClaimed(claimId, b, t.index);
     }
 
-    /// @notice The hatch opened because every operator stopped: the last sequencer's bond goes to
-    /// the hatch pool. Only the hatch.
+    /// @notice The hatch opens because every operator stopped. Batches nobody vouched for are dropped
+    /// first, unpunished, so the hatch state is one a second bond stands behind; the deposits they
+    /// took are refunded. The last sequencer's bond goes to the hatch pool. Only the hatch.
     function closeByHatch() external {
         if (msg.sender != address(hatch)) revert NotHatch();
-        _openHatch();
+        _truncate(attestedCount);
         operators.closeOut();
+        _openHatch();
     }
 
-    /// @notice Queue a hatch exit or refund, and pay its caller from the hatch pool. Only the hatch.
-    function queueByHatch(address to, uint256 amount, address caller) external returns (uint256 claimId) {
+    /// @notice Queue a hatch exit or refund, and pay its caller from the hatch pool. An exit names how
+    /// many batches stand under its hatch state, so a later conviction of one of them voids it; a
+    /// refund names none. Only the hatch.
+    function queueByHatch(address to, uint256 amount, address caller, uint64 standing) external returns (uint256 claimId) {
         if (msg.sender != address(hatch)) revert NotHatch();
         claimId = _queuePayout(to, amount);
+        exitBatch[claimId] = standing;
         operators.rewardHatch(caller);
     }
 
@@ -510,12 +515,18 @@ contract ExitGovernor is Governor {
         return BatchView(prev, bt.postState, bt.transitionsRoot, bt.txCount, bt.inboxStart, bt.inboxEnd, bt.time);
     }
 
-    /// @dev Drops a wrong batch that is not final. One that is final lied about the state, since a
-    /// payout lie goes to _convictPayout: the rollup closes at the batch before it.
+    /// @dev Drops a wrong batch that is not settled: nothing was paid from it. A settled one lied about
+    /// the state, since a payout lie goes to _convictPayout: the rollup closes at the batch before it.
     function _settle(uint64 b, uint8 fraud) internal {
         if (fraud == Fraud.NONE) revert NoFraud();
-        if (isFinal(b)) _close(b, fraud);
+        if (_settled(b)) _close(b, fraud);
         else _reject(b, fraud);
+    }
+
+    /// @dev Final and vouched for: its payouts can be claimed, so its state can only be undone by
+    /// closing the rollup. A batch nobody vouched for is never settled, however old.
+    function _settled(uint64 b) internal view returns (bool) {
+        return b < attestedCount && isFinal(b);
     }
 
     function _nextPendingReveal(uint64 from) internal view returns (uint64) {
@@ -530,6 +541,10 @@ contract ExitGovernor is Governor {
     function _drop(uint64 b) internal returns (uint256 slashed) {
         Batch storage bt = batches[b];
         slashed = operators.slash(bt.signer, bt.attester);
+        _truncate(b);
+    }
+
+    function _truncate(uint64 b) internal {
         batchCount = b;
         if (blockedFrom >= b) blockedFrom = NONE;
         if (attestedCount > b) attestedCount = b;
@@ -541,18 +556,17 @@ contract ExitGovernor is Governor {
         _share(slashed);
     }
 
-    /// @dev A final batch lied about the state, so nobody can build on it. It and every later batch
+    /// @dev A settled batch lied about the state, so nobody can build on it. It and every later batch
     /// are dropped and their unpaid exit claims voided; the reserve backs the balances before it,
-    /// and the hatch opens there.
+    /// and the hatch opens there. If the hatch is already open, at this batch or a later one, it
+    /// moves back, and the hatch exits taken from the lying state are voided with the rest.
     function _close(uint64 b, uint8 reason) internal {
-        if (hatchOpen) revert HatchIsOpen();
         uint256 slashed = _drop(b);
         voidFrom = b;
         emit BatchConvicted(b, msg.sender, reason, slashed);
         _share(slashed);
         _restore(reserve);
         _openHatch();
-        hatch.closeAt();
     }
 
     /// @dev A final batch's transition paid the wrong destination or amount; its state is honest, so
@@ -588,6 +602,7 @@ contract ExitGovernor is Governor {
     function _openHatch() internal {
         hatchOpen = true;
         hatchOpenedAt = uint64(block.timestamp);
+        hatch.closeAt();
     }
 
     /// @dev Half of a slashed amount to the challenger, half to the reserve.

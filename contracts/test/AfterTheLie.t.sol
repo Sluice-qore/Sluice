@@ -32,9 +32,9 @@ contract AfterTheLieTest is Harness {
 
     // A convicted payout is repaired
 
-    /// Nobody watched, so the lie went final; but nobody vouched, so it could never be claimed. The
-    /// conviction pays the payee the exit named.
-    function test_payoutLie_unvouchedIsNeverPaidAndTheRightPayeeIs() public {
+    /// Nobody watched, so the lie went final; but nobody vouched, so nothing was paid from it and it
+    /// is rejected like a lie before finality. Alice's exit is undone with it.
+    function test_payoutLie_unvouchedIsRejectedHoweverOld() public {
         fundedAndFinal(5 ether, 1 ether);
         Step memory e = stepExit(alice, dave, 1 ether);
         e.payTo = seq;
@@ -43,27 +43,14 @@ contract AfterTheLieTest is Harness {
         vm.warp(block.timestamp + 86400);
         vm.expectRevert(abi.encodeWithSelector(ExitGovernor.NotVouched.selector, 1));
         gov.claimPayout(1, opening(b, e, 0));
-        uint256 seqBefore = seq.balance;
 
         vm.expectEmit(address(gov));
-        emit ExitGovernor.BatchConvicted(1, challenger, Fraud.WRONG_PAYOUT, BOND);
-        vm.expectEmit(address(gov));
-        emit ExitGovernor.PayoutCorrected(0, 1, 0);
+        emit ExitGovernor.BatchRejected(1, challenger, Fraud.WRONG_PAYOUT, BOND);
         challenge(1, b, e, 0);
-        assertEq(gov.batchCount(), 2, "the batch's state is honest, so it stays");
-        assertEq(gov.payoutClaim((uint256(1) << 32) | 0), type(uint256).max);
-
-        attestAs(w1, 1);
-        vm.expectRevert(ExitGovernor.AlreadyClaimed.selector);
-        gov.claimPayout(1, opening(b, e, 0));
-        vm.expectRevert(abi.encodeWithSelector(ExitGovernor.AlreadyConvicted.selector, 1));
-        challenge(1, b, e, 0);
-
-        vm.warp(gov.frozenUntil());
-        drain();
-        assertEq(dave.balance, 1 ether);
-        assertEq(seq.balance, seqBefore);
-        assertEq(gov.reserve(), BOND / 2, "the repair cost the reserve nothing");
+        assertEq(gov.batchCount(), 1);
+        assertFalse(gov.hatchOpen());
+        assertEq(gov.claimCount(), 0);
+        assertEq(gov.reserve(), BOND / 2);
     }
 
     /// A second operator vouched for the lie, so its claim was paid. The conviction pays the right
@@ -123,7 +110,8 @@ contract AfterTheLieTest is Harness {
         e2.payTo = seq;
         Built memory b = build(two(e1, e2));
         submit(b);
-        vm.warp(block.timestamp + 86400);
+        attestAs(w1, 1);
+        vm.warp(block.timestamp + 3600);
         uint256 carolBefore = carol.balance;
 
         challenge(1, b, e1, 0);
@@ -178,27 +166,14 @@ contract AfterTheLieTest is Harness {
         assertEq(gov.escrow(), BOND, "what is left is the reserve, which belongs to nobody");
     }
 
-    function test_stateLie_cannotBeConvictedOnceTheHatchIsOpen() public {
-        fundedAndFinal(2 ether, 1 ether);
-        Step memory t = stepTransfer(alice, bob, 1 ether);
-        t.post.accountsRoot = keccak256("minted");
-        Built memory b = build(one(t));
-        submit(b);
-        depositAs(carol, 1 ether);
-        vm.warp(block.timestamp + 86400);
-        hatch.open();
-        vm.expectRevert(ExitGovernor.HatchIsOpen.selector);
-        challenge(1, b, t, 0);
-    }
-
-    /// With the operators gone, a final batch nobody vouched for can be claimed; a payout lie in it
-    /// can still be convicted and repaired.
+    /// With the operators gone, a payout lie in a vouched batch can still be convicted and repaired.
     function test_payoutLie_isRepairedAfterTheHatchOpens() public {
         fundedAndFinal(5 ether, 1 ether);
         Step memory e = stepExit(alice, dave, 1 ether);
         e.payTo = seq;
         Built memory b = build(one(e));
         submit(b);
+        attestAs(w1, 1);
         depositAs(carol, 1 ether);
         vm.warp(block.timestamp + 86400);
         hatch.open();
@@ -278,7 +253,7 @@ contract AfterTheLieTest is Harness {
         vm.expectRevert(ExitGovernor.NotHatch.selector);
         gov.closeByHatch();
         vm.expectRevert(ExitGovernor.NotHatch.selector);
-        gov.queueByHatch(alice, 1 ether, alice);
+        gov.queueByHatch(alice, 1 ether, alice, 1);
     }
 
     function test_boundary_theHatchRefusesBeforeItOpens() public {

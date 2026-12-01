@@ -53,6 +53,8 @@ contract Operators {
     mapping(address => uint64) public replacedAt;
     /// @dev One more than the index of the last batch each operator signed or vouched for; 0 if none.
     mapping(address => uint64) internal lastBacked;
+    /// @notice When each operator last signed or vouched for a batch; its bond stays a slowPeriod more.
+    mapping(address => uint64) public lastBackedAt;
     /// @notice The number of takeovers so far.
     uint64 public era;
     /// @notice When the active sequencer took over; its silence counts from then at the earliest.
@@ -205,16 +207,19 @@ contract Operators {
         emit SequencerReplaced(e + 1, previous, operator, reason, fine);
     }
 
-    /// @notice Pay an operator its bond once nothing it signed or vouched for can still cost it: it
-    /// was replaced slowPeriod ago or more (or the hatch opened that long ago), every such batch is
-    /// final or gone, and no claim on its promises is open. Anyone may call it; the bond goes to the
-    /// operator.
+    /// @notice Pay an operator its bond once nothing it signed or vouched for is likely to cost it:
+    /// it was replaced, or the hatch opened, and it last signed or vouched for a batch, slowPeriod ago
+    /// or more; every such batch is final or gone; and no claim on its promises is open. A batch
+    /// stays open to conviction after that, but only the bonds still posted answer for it. Anyone
+    /// may call it; the bond goes to the operator.
     function withdrawBond(address operator) external nonReentrant {
         uint64 since = replacedAt[operator];
         if (operator == sequencer) {
             if (!governor.hatchOpen()) revert BondLocked();
             since = governor.hatchOpenedAt();
         }
+        uint64 backedAt = lastBackedAt[operator];
+        if (backedAt > since) since = backedAt;
         uint64 last = lastBacked[operator];
         if (
             (since != 0 && block.timestamp < since + slowPeriod)
@@ -293,6 +298,7 @@ contract Operators {
 
     function _back(address operator, uint64 index) internal {
         if (index + 1 > lastBacked[operator]) lastBacked[operator] = index + 1;
+        lastBackedAt[operator] = uint64(block.timestamp);
     }
 
     function _seize(address operator) internal returns (uint256 amount) {

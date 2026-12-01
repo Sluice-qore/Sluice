@@ -77,7 +77,8 @@ contract OperatorsTest is Harness {
         vm.expectRevert(abi.encodeWithSelector(Operators.NotOperator.selector, seq));
         ops.takeOver(seq, pk(seq), seqSig);
 
-        // watcher-1 vouched only for final batch 0, so it may take its bond out at once.
+        // watcher-1 vouched only for final batch 0, so it may take its bond out a day after the vouch.
+        vm.warp(ops.lastBackedAt(w1) + 86400);
         ops.withdrawBond(w1);
         bytes memory key = pk(w1);
         bytes memory sig = sign(w1, Texts.takeover(address(gov), w1, 0));
@@ -241,13 +242,18 @@ contract OperatorsTest is Harness {
         ops.withdrawBond(seq);
     }
 
-    function test_withdraw_waitsForWhatTheVoucherVouchedFor() public {
+    /// The batch is final an hour after the vouch, but the voucher's bond stays a day.
+    function test_withdraw_aVoucherStaysADayAfterItsVouch() public {
         fundedAndFinal(2 ether, 1 ether);
         submit(build(one(stepTransfer(alice, bob, 0.5 ether))));
         attestAs(w2, 1);
         vm.expectRevert(Operators.BondLocked.selector);
         ops.withdrawBond(w2);
         vm.warp(block.timestamp + 3600);
+        assertTrue(gov.isFinal(1));
+        vm.expectRevert(Operators.BondLocked.selector);
+        ops.withdrawBond(w2);
+        vm.warp(block.timestamp + 86400 - 3600);
         ops.withdrawBond(w2);
         assertEq(ops.bondOf(w2), 0);
     }
