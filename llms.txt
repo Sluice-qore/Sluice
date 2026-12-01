@@ -1,6 +1,6 @@
 # Exit Governor
 
-> A payments rollup on QoreChain testnet (qorechain-diana, EVM chain id 9800), settled by its own EVM contracts. A batch pays out only once a second bonded operator vouches for it, and a batch proven wrong after it is final is repaired: a lying payout is replaced, and a lie about the state closes the rollup at the batch before it. Exits leave through a budget sized to the escrow that one watcher can freeze; batch data and deposit recipients are sealed with ML-KEM-1024; batches, vouches, alarms, promises, takeovers and readers' demands are signed with ML-DSA-87 and checked on chain through the pqcVerify precompile. Accounts can set a spending cap and a guardian. Operators stake bonds that grow with the escrow and are slashed for a wrong batch they signed or vouched for, even once it is final. A bonded watcher takes over a sequencer that stops, which pays it a fine; if every operator stops, an escape hatch pays every balance, from a saved account receipt if need be. No admin key. Testnet only.
+> A payments rollup on QoreChain testnet (qorechain-diana, EVM chain id 9800), settled by its own EVM contracts. A batch pays out only once a second bonded operator vouches for it, and the escape hatch opens only at such a batch. A settled batch proven wrong is repaired: a lying payout is replaced, and a lie about the state closes the rollup at the batch before it, or moves the hatch back there. Exits leave through a budget sized to the escrow that one watcher can freeze; batch data and deposit recipients are sealed with ML-KEM-1024; batches, vouches, alarms, promises, takeovers and readers' demands are signed with ML-DSA-87 and checked on chain through the pqcVerify precompile. Accounts can set a spending cap and a guardian. Operators stake bonds that grow with the escrow and are slashed for a wrong batch they signed or vouched for, even once it is final. A bonded watcher takes over a sequencer that stops, which pays it a fine; if every operator stops, an escape hatch pays every balance, from a saved account receipt if need be. No admin key. Testnet only.
 
 Run `pnpm judge` for a keyless check that ends in PASS: tests, the live deployments, the receipts, and every transaction the evidence cites.
 
@@ -8,7 +8,7 @@ Run `pnpm judge` for a keyless check that ends in PASS: tests, the live deployme
 
 - [README](README.md): what it does, the deployments, what has run, how to run it, the limits
 - [JUDGES](JUDGES.md): a reviewer's guide and the one-command check
-- [SPEC](SPEC.md): the protocol, version 6, which the contracts and the library both implement
+- [SPEC](SPEC.md): the protocol, version 7, which the contracts and the library both implement
 - [EVIDENCE](EVIDENCE.md): one row per claim, with the transaction that shows it
 - [THREAT_MODEL](THREAT_MODEL.md): trust, attacks, loss bounds, what is not post-quantum
 - [GOVERNOR](docs/GOVERNOR.md): the governor library, an example vault, adding a rule with its fraud proof
@@ -22,5 +22,8 @@ Run `pnpm judge` for a keyless check that ends in PASS: tests, the live deployme
 
 ## Deployments
 
-- [deployments/diana-v6.json](deployments/diana-v6.json): main, ExitGovernor 0x1c3667f5289be2b577d7bbc9135484893a295ff1
-- [deployments/diana-v6-drill.json](deployments/diana-v6-drill.json): every clock in minutes, closed by a conviction, ExitGovernor 0x140e383a113c8ed90f8d26bc47711d10c25f6db7
+- [deployments/diana-v7.json](deployments/diana-v7.json): main, ExitGovernor 0xa9f019c5f73d7c6a2b35d909f35d8a7e90d7e331
+- [deployments/diana-v7-drill.json](deployments/diana-v7-drill.json): every clock in minutes, two colluding operators, closed by two convictions, ExitGovernor 0x6e6bc9967d4af43d7ac1fe90666219200088612b
+- [deployments/diana-v7-alone.json](deployments/diana-v7-alone.json): every clock in minutes, a sequencer lying alone, closed through its hatch, ExitGovernor 0xfdd5f27b4254e96f561fb634e29d1528de097b76
+- [deployments/diana-v6.json](deployments/diana-v6.json): version 6 main, stopped, ExitGovernor 0x1c3667f5289be2b577d7bbc9135484893a295ff1
+- [deployments/diana-v6-drill.json](deployments/diana-v6-drill.json): version 6, closed by a conviction, ExitGovernor 0x140e383a113c8ed90f8d26bc47711d10c25f6db7

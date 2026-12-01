@@ -1,15 +1,16 @@
-# Exit Governor: protocol specification, version 6
+# Exit Governor: protocol specification, version 7
 
-Status: draft, 22 Nov 2026. The contracts (`contracts/src`) and the TypeScript library (`packages/core`) both implement this file. Shared test vectors in `vectors/` keep them from drifting. Version 5 is specified in [SPEC-v5.md](SPEC-v5.md), version 4 in [SPEC-v4.md](SPEC-v4.md), version 3 in [SPEC-v3.md](SPEC-v3.md), version 2 in [SPEC-v2.md](SPEC-v2.md) and version 1 in [SPEC-v1.md](SPEC-v1.md).
+Status: draft, 1 Dec 2026. The contracts (`contracts/src`) and the TypeScript library (`packages/core`) both implement this file. Shared test vectors in `vectors/` keep them from drifting. Version 6 is specified in [SPEC-v6.md](SPEC-v6.md), version 5 in [SPEC-v5.md](SPEC-v5.md), version 4 in [SPEC-v4.md](SPEC-v4.md), version 3 in [SPEC-v3.md](SPEC-v3.md), version 2 in [SPEC-v2.md](SPEC-v2.md) and version 1 in [SPEC-v1.md](SPEC-v1.md).
 
 ## 1. What it is
 
 A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react, whose ledger the public cannot read, and whose accounts a stolen key cannot empty. Execution happens off chain. An EVM contract on QoreChain, `ExitGovernor`, holds the escrow and settles batches. It hands fraud checks to a stateless `Adjudicator` contract, and creates three more: `Operators`, which holds the operators' bonds and decides takeovers; `PromiseCourt`, which settles promise disputes; and `Hatch`, which closes the rollup and carries its accounts out.
 
 - It accepts a batch only with a valid ML-DSA-87 signature from the active sequencer, and only if the batch's totals balance against the deposits the contract counted itself.
-- It lets anyone prove a wrong batch: before it is final, which drops it, or after, which convicts it. A batch that a bonded operator has vouched for becomes final after an hour; one that nobody has vouched for waits a day.
-- It pays an exit only from a batch that a bonded operator other than its signer vouched for, so every QOR that leaves has two bonds behind it.
-- It repairs what a convicted batch did. A payout that lied is voided and the right one paid; a batch that lied about the state closes the rollup at the batch before it, and everyone leaves with their balances there.
+- It settles only a batch that is final and that a bonded operator other than its signer vouched for. A vouched batch is final after an hour; one nobody vouched for waits a day, and is never settled.
+- It lets anyone prove a wrong batch: before it is settled, which drops it, or after, which convicts it.
+- It pays an exit only from a settled batch, so every QOR that leaves has two bonds behind it, and a vouch holds its bond for a day.
+- It repairs what a convicted batch did. A payout that lied is voided and the right one paid; a batch that lied about the state closes the rollup at the batch before it, and everyone leaves with their balances there. A lie convicted after the rollup closed moves it back.
 - It pays exits to any address, first come, first served, through a budget sized to the escrow. A claim shows the destination and the amount, never the account that paid.
 - It lets watchers freeze payouts with ML-DSA-87-signed alarms.
 - It lets users force any signed transaction past a sequencer that ignores them. If the sequencer stops, a bonded watcher takes its place and the rollup carries on; if every operator stops, everyone leaves through an escape hatch.
@@ -20,7 +21,20 @@ A payments rollup on QoreChain whose bridge cannot be drained faster than its wa
 
 There is no admin key. Every parameter is fixed at deployment.
 
-### Changes from version 5
+### Changes from version 6
+
+A review of version 6 found three ways a lie could outlast the people watching for it, each reproduced by a test against the version 6 code. Version 7 closes them.
+
+| Area | Version 6 | Version 7 |
+|---|---|---|
+| When the hatch opens because every operator stopped | At the newest final batch, vouched for or not. A sequencer lying alone could make its lie the hatch state, and exit with what it minted | At the newest vouched batch: the batches nobody vouched for are dropped first, unpunished, and the deposits they took are refunded (section 15) |
+| A lie in a final batch nobody vouched for | Convicted, which closes the rollup at the batch before it. A liar could convict a later decoy of its own and lock in an earlier lie | Rejected, as before finality: nothing was paid from it. Only a settled batch, final and vouched for, is convicted (sections 10, 11) |
+| A state lie found after the hatch opened | Stands | Convicted: the hatch moves back to the batch before it, and hatch exits taken from the lying state are voided (sections 11, 15) |
+| Claiming a payout once the hatch is open | From any final batch | From a settled batch only, as before the hatch (section 13) |
+| A voucher's bond | Free to leave once every batch it vouched for is final, an hour after the vouch | Held for `slowPeriod` after the operator's last signature or vouch (section 17) |
+| Receipts | Valid for a final batch | Valid for a settled batch (section 18) |
+
+### Changes from version 5 to version 6
 
 | Area | Version 5 | Version 6 |
 |---|---|---|
@@ -331,9 +345,11 @@ Batch `b` is final when:
 
 An attestation never skips the challenge window; it only keeps a batch from waiting the long one.
 
+Batch `b` is **settled** when it is final and `b < attestedCount`. Only a settled batch pays out (section 13), only a settled batch can be the hatch state (section 15), and only a settled batch is convicted rather than dropped (section 11). A batch nobody vouched for is never settled, however old: the next batch may build on it, but it moves no money and can still be dropped.
+
 ## 11. Fraud proofs
 
-Anyone may challenge a live batch. A failed challenge reverts. An upheld challenge against a batch that is **not final**:
+Anyone may challenge a live batch. A failed challenge reverts. An upheld challenge against a batch that is **not settled**, not final or not vouched for:
 
 - deletes the batch and every later batch, and lowers `attestedCount` to the batch's index if it was higher;
 - slashes the whole bonds of the batch's signer and of its voucher, if it has one: half to the challenger, half to the reserve. Later batches it drops are not slashed, whoever signed or vouched for them;
@@ -341,7 +357,9 @@ Anyone may challenge a live batch. A failed challenge reverts. An upheld challen
 
 **The reserve** is QOR the contract holds outside the escrow, `reserve()`. It does not count towards the minimum bond, the budget or the deposit room, so a slash can neither lift the minimum bond nor widen what can leave. It pays for the repairs below.
 
-An upheld challenge against a batch that **is final** convicts it. The signer's and the voucher's bonds are slashed as above, so far as they are still held (section 17 says when a bond can leave), and the contract emits `BatchConvicted(index, challenger, reason, slashed)`. What else happens depends on what the batch lied about.
+A batch nobody vouched for paid nothing (section 13), so dropping it undoes nothing that left. That holds however old it is, so a lie that went final while every watcher was away is still only dropped.
+
+An upheld challenge against a batch that **is settled** convicts it. The signer's and the voucher's bonds are slashed as above, so far as they are still held (section 17 says when a bond can leave), and the contract emits `BatchConvicted(index, challenger, reason, slashed)`. What else happens depends on what the batch lied about.
 
 **A payout** (reason 9, from `challengeTransition`). Re-executing the transition found its state right and its payout wrong, and gives the payout the transition should have recorded. The contract:
 
@@ -350,7 +368,7 @@ An upheld challenge against a batch that **is final** convicts it. The signer's 
 3. queues the right payout, if it is more than zero, as an exit claim of the same batch, and emits `PayoutCorrected(claimId, batch, position)`;
 4. freezes payouts for `freezeDuration`, as if a watcher had raised an alarm, so the watchers can look for more.
 
-The batch stays: its state is honest, the operators carry on from it, and an operator may vouch for it. Under section 13's rule a lie nobody vouched for can never have been claimed, so the repair is exact and costs the reserve nothing. A lie that a second operator vouched for may have been paid, and the reserve, which by then holds half of both slashed bonds, pays the right payee again.
+The batch stays: its state is honest, and the operators carry on from it. Its lie had a second operator's vouch, so it may have been paid, and the reserve, which by then holds half of both slashed bonds, pays the right payee again. A queued claim not yet paid costs the reserve nothing.
 
 **Anything else.** Nobody honest knows the accounts behind the claimed state, so nobody can build on it. The contract closes the rollup at the last sound state:
 
@@ -359,7 +377,9 @@ The batch stays: its state is honest, the operators carry on from it, and an ope
 3. the whole reserve moves into the escrow;
 4. the escape hatch opens, with the state of the batch before it as the hatch state (section 15).
 
-Payments in the dropped batches are undone: they were built on a state nobody could check, and each account leaves with its balance before them. An exit from them that was already paid stays paid, so its account could be paid twice; under section 13's rule each such exit needed a vouch from a second operator, and the reserve moved into the escrow covers it as far as it goes. A state conviction cannot happen while the hatch is open, and a batch's state is convicted at most once.
+Payments in the dropped batches are undone: they were built on a state nobody could check, and each account leaves with its balance before them. An exit from them that was already paid stays paid, so its account could be paid twice; under section 13's rule each such exit needed a vouch from a second operator, and the reserve moved into the escrow covers it as far as it goes. A batch's state is convicted at most once.
+
+**After the hatch opens.** The hatch state is a settled batch, and so is every batch under it, so a state lie in any of them is still convicted the same way. The hatch moves back to the batch before the lie, and every hatch exit taken from a later state is voided with the other claims from the dropped batches (section 15). This answers two operators who lie together, then convict a later decoy of their own to close the rollup at their lie.
 
 | Function | Proves |
 |---|---|
@@ -407,10 +427,10 @@ A reveal makes that batch public.
 ## 13. Payouts
 
 1. A transition with a payout: an EXIT, a FORCED exit that took effect, or a void DEPOSIT. Its transition leaf records the payout.
-2. Once the batch is final **and a bonded operator has vouched for it** (`b < attestedCount`), anyone calls `claimPayout(b, opening)`, where the opening is the transition leaf's fields and its proof against `transitionsRoot`. The contract queues `payAmount` to `payTo`, once per transition. The claim shows the batch, the position, the destination and the amount. It does not show which account paid. Once the hatch is open, a final batch nobody vouched for may be claimed too, since its operators are gone and its accounts were debited.
+2. Once the batch is settled, final **and vouched for by a bonded operator** (`b < attestedCount`), anyone calls `claimPayout(b, opening)`, where the opening is the transition leaf's fields and its proof against `transitionsRoot`. The contract queues `payAmount` to `payTo`, once per transition. The claim shows the batch, the position, the destination and the amount. It does not show which account paid. The rule holds after the hatch opens too, when every batch left standing is settled.
 3. Anyone calls `processQueue(maxSteps)`. While payouts are not frozen, it pays queued claims in order from the budget, partially if needed. A claim keeps its place until it is fully paid. If a payment fails, the amount is credited to `owed[to]` for `withdrawOwed()`, so one recipient cannot block the queue. A claim the watchers vetoed (section 16), or a conviction voided (section 11), is skipped; its unpaid part stays in the escrow, and the contract emits `ClaimVoided(claimId, dropped)` for a voided one.
 
-**Why a vouch.** A batch nobody vouched for still becomes final after `slowPeriod`, and the next batch builds on it, but it moves no money until an operator other than its signer stakes its bond on it. So every QOR that leaves through `claimPayout` has two bonds behind it, each at least `bondBps` of the escrow, and a lie that went final while every watcher was away cannot be paid before it is convicted. The cost: while no bonded watcher is online, exits wait for one, instead of leaving unwatched at the budget's pace.
+**Why a vouch.** A batch nobody vouched for still becomes final after `slowPeriod`, and the next batch builds on it, but it moves no money until an operator other than its signer stakes its bond on it. So every QOR that leaves through `claimPayout` has two bonds behind it, each at least `bondBps` of the escrow. A lie that went final while every watcher was away cannot be paid, through a claim or through the hatch (section 15), and is dropped whenever it is proven. The cost: while no bonded watcher is online, exits wait for one, instead of leaving unwatched at the budget's pace; and if the operators all stop, transfers nobody vouched for are undone.
 
 The budget is a token bucket over the escrow:
 
@@ -448,25 +468,29 @@ The court counts each operator's open claims; an operator cannot withdraw its bo
 
 ## 15. The escape hatch
 
-The hatch lives in a `Hatch` contract the governor creates at deployment. Only the hatch may tell the governor to close or queue a hatch payout, and only the governor may close the hatch at a conviction; each boundary has its own tests. The governor keeps `hatchOpen()` and `hatchOpenedAt()`; the hatch keeps the rest, and its own events.
+The hatch lives in a `Hatch` contract deployed just before the governor, naming the address the governor will have; the governor's constructor checks that it does. Only the hatch may tell the governor to close or queue a hatch payout, and only the governor may record the hatch state; each boundary has its own tests. The governor keeps `hatchOpen()` and `hatchOpenedAt()`; the hatch keeps the rest, and its own events.
+
+**The hatch state is always settled.** Whichever way the hatch opens, it opens at a batch that is final and that a second bonded operator vouched for, or at `GENESIS` if there is none. A sequencer alone cannot make a state the hatch state.
 
 The hatch opens in one of two ways.
 
 **Every operator stopped.** `Hatch.open()` may be called by anyone once both hold:
 
 - the oldest inbox entry no batch has consumed was queued at least `hatchDelay` ago;
-- every live batch is final.
+- the newest vouched batch, `attestedCount - 1`, is final.
 
-`hatchDelay` is longer than `takeoverDelay`, so while any operator is online and bonded, a takeover comes first and this never happens. The state of the newest live batch is the hatch state (`GENESIS` if there is none). The active sequencer's bond is forfeited to a hatch pool: it let the rollup stop.
+`hatchDelay` is longer than `takeoverDelay`, so while any operator is online and bonded, a takeover comes first and this never happens. The governor first drops every batch nobody vouched for, without slashing anyone: they may be honest, and nothing was paid from them. The newest vouched batch's state is the hatch state, and the deposits the dropped batches took are refunded. The active sequencer's bond is forfeited to a hatch pool: it let the rollup stop.
 
 **A state lie was convicted** (section 11). The convicted batch and every later one are gone, so the state of the batch before it is the hatch state, and every deposit those batches took is refunded. Nobody's bond goes to the pool: the active sequencer may be honest, and the slashed bonds are already in the escrow.
 
-Either way the hatch emits `HatchOpened(batches, inboxEnd, accountsRoot)`, and from then on `submitBatch`, `deposit`, `forceTx`, `attest` and takeovers revert.
+**A state lie was convicted after the hatch opened** (section 11). The hatch moves back to the batch before it the same way. Each hatch exit is recorded with the hatch state it was taken from, and those taken from a later state are voided when the queue reaches them, as far as they are unpaid. Accounts exit again from the earlier state. A refund stays good, since an earlier hatch state consumed fewer deposits.
 
-- `hatchExit(proof)` queues the account's whole balance in the hatch state, paid to the account itself, once per account. Anyone may call it. The account's policy does not apply: the money goes only to the account's own address. The proof is an account proof against the hatch state, which takes the whole state to build: it comes from an operator or a reader, or from an account receipt the account saved for the hatch state's batch (section 18).
+Each time, the hatch emits `HatchOpened(batches, inboxEnd, accountsRoot)`. From the first, `submitBatch`, `deposit`, `forceTx`, `attest` and takeovers revert.
+
+- `hatchExit(proof)` queues the account's whole balance in the hatch state, paid to the account itself, once per account and hatch state (`exitedAt(account)` names the state by its batch count). Anyone may call it. The account's policy does not apply: the money goes only to the account's own address. The proof is an account proof against the hatch state, which takes the whole state to build: it comes from an operator or a reader, or from an account receipt the account saved for the hatch state's batch (section 18).
 - `refundDeposit(k)` queues the amount of DEPOSIT entry `k` to its depositor, if no batch left standing consumed it. Anyone may call it.
 - **The hatch pays its way.** Each `hatchExit` and `refundDeposit` pays its caller `hatchReward` from the pool while it lasts, so whoever carries the accounts out, ours or anyone's, is paid for the gas.
-- Payouts from final batches stay claimable, vouched for or not (section 13).
+- Payouts from settled batches stay claimable (section 13).
 
 Everything still leaves through the budget, the queue and the freeze.
 
@@ -528,10 +552,11 @@ The new sequencer continues from the head state. It must take the waiting inbox 
 
 1. the operator is not the active sequencer, or the escape hatch is open;
 2. at least `slowPeriod` has passed since it was last replaced, or since the hatch opened;
-3. every batch it signed or vouched for is final or gone;
-4. no claim on its promises is open in the promise court.
+3. at least `slowPeriod` has passed since it last signed or vouched for a batch (`lastBackedAt(operator)`);
+4. every batch it signed or vouched for is final or gone;
+5. no claim on its promises is open in the promise court.
 
-An operator that was never active may withdraw at once.
+An operator that was never active may withdraw `slowPeriod` after its last vouch. A vouched batch is final after `challengePeriod`, but it can be convicted at any time after that, and only the bonds still held answer for it. Rule 3 keeps the voucher's bond for the same window that a batch nobody vouched for waits to be final.
 
 ## 18. Receipts, requests and proofs of payment
 
@@ -539,9 +564,9 @@ Three kinds of receipt, each a JSON file the verifier checks against the chain:
 
 - **Account receipt.** A batch header, the sequencer's public key and signature, and an account proof: balance, nonce, blind, policy and 160 siblings. It shows the account's balance and rules in that batch.
 - **Payout receipt.** A batch header, the sequencer's public key and signature, and a transition opening with its proof. It shows a payout of an amount to an address.
-- **Proof of payment.** A payout receipt's header, signature and opening, plus the transfer's fields, its reference text, the payer's signature and public key. It shows that the payer signed "pay this amount to this payee for this reference", and that the transfer is in a final batch.
+- **Proof of payment.** A payout receipt's header, signature and opening, plus the transfer's fields, its reference text, the payer's signature and public key. It shows that the payer signed "pay this amount to this payee for this reference", and that the transfer is in a settled batch.
 
-The verifier rebuilds the batch text and checks the signature offline; checks that the key is the bound key of the batch's recorded signer; checks that the batch is live, unchanged and final; and checks the proof against the header. For a proof of payment it also rebuilds the transfer's text, checks the payer's signature offline and the payer's key against the contract's binding, checks that `ref` is `keccak256` of the reference text, and that the opening's `txHash` is the transfer's hash.
+The verifier rebuilds the batch text and checks the signature offline; checks that the key is the bound key of the batch's recorded signer; checks that the batch is live, unchanged and settled, final and vouched for; and checks the proof against the header. For a proof of payment it also rebuilds the transfer's text, checks the payer's signature offline and the payer's key against the contract's binding, checks that `ref` is `keccak256` of the reference text, and that the opening's `txHash` is the transfer's hash.
 
 **A payment request** is a link with the payee, the amount and the reference text. The payer's page shows the transfer text, with `ref = keccak256(UTF-8(reference))`, for the payer to sign.
 
@@ -588,14 +613,16 @@ The signature must verify under the account's registered ML-DSA-87 key, and `exp
 
 Size limits a batch before gas does. The public RPC refuses any request over 128 KiB, about 65,400 bytes of calldata (EVIDENCE row 92), and each user transaction carries its 4,627-byte ML-DSA-87 signature in the sealed data: with five recipients, a batch holds nine signed transfers in 62,788 bytes. The reference sequencer drafts every batch under 64,000 bytes of calldata. Inbox steps carry no signature, since the contract supplies the entry itself, so a full batch of 32 inbox entries, which rule 7 of section 9 can require, comes to about 33,500 bytes: 544 bytes of plaintext a step on the same base.
 
-## 21. Not covered in version 6
+## 21. Not covered in version 7
 
 - Hiding payments from the operators and the readers. That needs zero-knowledge proofs, and the practical one on this chain, Groth16, is not post-quantum.
 - Replacing an account's key, and delegate keys with their own caps.
 - Adding or removing operators. The set is fixed at deployment.
 - Exits when every reader of the sealed state is gone, for an account that kept no receipt for the hatch state's batch. A hatch exit needs a proof that takes the whole state to build.
-- Two operators lying together. A batch one signs and the other vouches for can be claimed once final, and paid at the budget's pace until someone convicts it. The repair is paid from the reserve, which holds half of both their bonds; past that, the escrow is short.
-- State lies after the hatch opens. Once the rollup is closed, only payout lies can still be convicted, so a second state lie earlier than the one that closed it, or one in the hatch state itself, stands.
+- Two operators lying together. A batch one signs and the other vouches for can be claimed once final, and paid at the budget's pace until someone convicts it. The repair is paid from the reserve, which holds half of both their bonds; past that, the escrow is short. A conviction after their bonds are gone, such as a second one of theirs, pays the challenger nothing.
+- A lie convicted more than `slowPeriod` after its last signature or vouch. Its operators may have taken their bonds out by then, and only what is still held answers for it.
+- Transfers nobody vouched for when every operator stops. The hatch drops them, so they are undone, though nothing is lost: each account leaves with its balance before them.
+- QOR the dropped batches paid before a conviction. A hatch exit paid from a lying state before the hatch moves back stays paid, and the reserve covers it as far as it goes.
 - QOR that belongs to nobody: what is left of the reserve, and of the escrow once every claim is paid, stays in the contract.
 - Detecting a stopped sequencer without an inbox entry. Operators probe it off chain, and a probe costs a transaction.
 - Mainnet. The precompiles are inactive there.
