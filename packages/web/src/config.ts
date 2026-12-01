@@ -18,7 +18,7 @@ interface Deployment {
 const records = import.meta.glob<Deployment>("../../../deployments/diana-*.json", { eager: true, import: "default" });
 const byName = Object.fromEntries(
   Object.entries(records)
-    .filter(([, d]) => d.version === 6)
+    .filter(([, d]) => d.version === 7)
     .map(([path, d]) => [path.split("/").pop()!.replace(".json", ""), d]),
 );
 
@@ -26,12 +26,12 @@ const byName = Object.fromEntries(
  * Where each deployment's services run by default: the first sequencer on the base port, the
  * watchtowers one and two above it, and the watchers' standby sequencers three and four above.
  */
-const ports: Record<string, number> = { "diana-v6": 8787, "diana-v6-drill": 8797 };
+const ports: Record<string, number> = { "diana-v7": 8787, "diana-v7-drill": 8797, "diana-v7-alone": 8807 };
 
 const params = new URLSearchParams(location.search);
-export const deploymentName = params.get("deployment") ?? (byName["diana-v6"] ? "diana-v6" : "diana-v6-drill");
+export const deploymentName = params.get("deployment") ?? (byName["diana-v7"] ? "diana-v7" : "diana-v7-drill");
 const deployment = byName[deploymentName];
-if (!deployment) throw new Error(`no version 6 deployment named ${deploymentName}`);
+if (!deployment) throw new Error(`no version 7 deployment named ${deploymentName}`);
 const port = ports[deploymentName] ?? 8787;
 const watchers = deployment.watchers.map((w) => w.toLowerCase() as Address);
 

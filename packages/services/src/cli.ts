@@ -31,7 +31,7 @@ import type { AccountProof, Address, BatchHeader, Hex, Opening, Payment } from "
 import { deployAdjudicator, deployGovernor, publicClient, read, readOps, write, writeCourt, writeHatch, writeOps } from "./chain.js";
 import { basePort, DEPLOYMENT, deploymentFile, diana, loadDeployment, operatorApis, operators, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
-import { drillFile, lyingBatch } from "./drill.js";
+import { drillFile, drillRecord, lyingBatch } from "./drill.js";
 import type { DrillKind } from "./drill.js";
 import { parse, registryKemKey, sealDeposit } from "./rollup.js";
 import { createKey, keyNames, loadActor } from "./keys.js";
@@ -125,6 +125,9 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   drill end|data|unrevealed|readers <from> <to> <QOR>  a header that ends elsewhere, data that does not match,
                                   data nobody can open, data sealed to the operators but not the readers
                                   (any drill: --vouch <watcher|auditor> vouches for the lie as soon as it lands)
+  drill decoy <from> <to> <QOR>   the "data" lie on top of the head, even a head that lied
+  drill convict <batch> [name]    convict a drill's decoy from its data (default: watcher-1)
+  drill liar-exit <batch>         the sequencer takes a hatch exit from a mint drill's lying state
   receipt <name> <batch> <file>   write an account receipt (balance and rules in a batch)
   payout-receipt <batch> <index> <file>  write a payout receipt
   payment-receipt <tx hash> <reference> <file>  write a proof of payment (payer or payee)
@@ -211,7 +214,7 @@ async function main(argv: string[]) {
       const kemKeys = await Promise.all([seq!.evm, ...watchers, ...readers].map(async (a) => bytesToHex(await registryKemKey(a))));
       const record: Deployment = {
         network: diana.chainId,
-        version: 6,
+        version: 7,
         rollup: g.address,
         adjudicator: adjudicator.address,
         promiseCourt: ((await read(g.address, "promiseCourt")) as Address).toLowerCase() as Address,
@@ -494,8 +497,23 @@ async function main(argv: string[]) {
     }
     case "drill": {
       const d = loadDeployment();
-      const kind = need(args[0], "mint|redirect|books|cap|end|data|unrevealed|readers") as DrillKind;
-      if (!["mint", "redirect", "books", "cap", "end", "data", "unrevealed", "readers"].includes(kind)) throw new Error(`no drill named ${kind}\n\n${usage}`);
+      if (args[0] === "convict") {
+        const b = BigInt(need(args[1], "batch"));
+        const { salt, plaintext } = drillRecord(b);
+        const r = await write(await loadActor(args[2] ?? "watcher-1"), d.rollup, "challengeData", [b, salt, plaintext]);
+        console.log(`convicted drill batch ${b} from its data in block ${r.blockNumber}: ${r.transactionHash}`);
+        return;
+      }
+      if (args[0] === "liar-exit") {
+        const b = BigInt(need(args[1], "batch"));
+        const { liar } = drillRecord(b);
+        if (!liar) throw new Error(`drill batch ${b} was not a mint`);
+        const r = await writeHatch(await activeActor(d), d.hatch!, "hatchExit", [liar]);
+        console.log(`the liar's hatch exit of ${formatEther(liar.balance)} QOR from batch ${b} queued: ${r.transactionHash}`);
+        return;
+      }
+      const kind = need(args[0], "mint|redirect|books|cap|end|data|unrevealed|readers|decoy") as DrillKind;
+      if (!["mint", "redirect", "books", "cap", "end", "data", "unrevealed", "readers", "decoy"].includes(kind)) throw new Error(`no drill named ${kind}\n\n${usage}`);
       const [seq, from] = await Promise.all([activeActor(d), loadActor(need(args[1], "from"))]);
       const res = await lyingBatch(d, seq.name, seq, from, kind, await address(need(args[2], "to")), toWei(need(args[3], "QOR")));
       console.log(`lying batch ${res.index} submitted in block ${res.receipt.blockNumber}: ${res.receipt.transactionHash}`);
@@ -512,6 +530,7 @@ async function main(argv: string[]) {
       else if (kind === "cap") console.log(`the transfer fits ${from.name}'s cap only an hour from now; the batch is stamped with the time now`);
       else if (kind === "end") console.log("the header names an accounts root the transfer does not reach");
       else if (kind === "data") console.log("the sealed plaintext does not rebuild the header's transitions root");
+      else if (kind === "decoy") console.log(`a batch on top of the head whose data does not rebuild it: convict it with drill convict ${res.index}`);
       else if (kind === "unrevealed") console.log("the data is sealed as bytes nobody can open, and this sequencer will not reveal it");
       else console.log("an honest transfer, sealed to the operators but not to the readers");
       return;

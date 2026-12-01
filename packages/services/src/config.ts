@@ -7,11 +7,12 @@ export const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
 export const KEYS_DIR = resolve(ROOT, ".keys");
 
 /**
- * Which deployment the commands act on: a file in deployments/. "diana-v6" is the main version 6
- * deployment and "diana-v6-drill" its short-fused twin; "diana-v5" and "diana-v5-drill" are
- * version 5, and so on back to "diana", version 1.
+ * Which deployment the commands act on: a file in deployments/. "diana-v7" is the main version 7
+ * deployment; "diana-v7-drill" and "diana-v7-alone" are its short-fused twins, for colluding
+ * operators and for a sequencer lying alone; "diana-v6" and "diana-v6-drill" are version 6, and so
+ * on back to "diana", version 1.
  */
-export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v6";
+export const DEPLOYMENT = process.env.DEPLOYMENT ?? "diana-v7";
 export const STATE_DIR = resolve(ROOT, ".state", DEPLOYMENT);
 
 export interface Network {
@@ -59,7 +60,7 @@ export interface Deployment {
 }
 
 /** Where each deployment's services listen by default; main and drill must not share ports. */
-const BASE_PORTS: Record<string, number> = { "diana-v6": 8787, "diana-v6-drill": 8797, "diana-v5": 8787, "diana-v5-drill": 8797 };
+const BASE_PORTS: Record<string, number> = { "diana-v7": 8787, "diana-v7-drill": 8797, "diana-v7-alone": 8807, "diana-v6": 8787, "diana-v6-drill": 8797 };
 export const basePort = () => BASE_PORTS[DEPLOYMENT] ?? 8787;
 
 /**

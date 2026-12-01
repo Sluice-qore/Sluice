@@ -1582,6 +1582,11 @@ export const exitGovernorAbi = [
         "name": "caller",
         "type": "address",
         "internalType": "address"
+      },
+      {
+        "name": "standing",
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ],
     "outputs": [
@@ -4781,6 +4786,25 @@ export const operatorsAbi = [
   },
   {
     "type": "function",
+    "name": "lastBackedAt",
+    "inputs": [
+      {
+        "name": "",
+        "type": "address",
+        "internalType": "address"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "",
+        "type": "uint64",
+        "internalType": "uint64"
+      }
+    ],
+    "stateMutability": "view"
+  },
+  {
+    "type": "function",
     "name": "minBond",
     "inputs": [],
     "outputs": [
@@ -5331,7 +5355,7 @@ export const hatchAbi = [
   },
   {
     "type": "function",
-    "name": "exited",
+    "name": "exitedAt",
     "inputs": [
       {
         "name": "",
@@ -5342,8 +5366,8 @@ export const hatchAbi = [
     "outputs": [
       {
         "name": "",
-        "type": "bool",
-        "internalType": "bool"
+        "type": "uint64",
+        "internalType": "uint64"
       }
     ],
     "stateMutability": "view"

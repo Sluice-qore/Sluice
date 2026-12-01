@@ -253,26 +253,31 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
     if (v.kind === "unavailable") return alarm(b, REASON_DATA_UNAVAILABLE, v.reason);
     log(`batch ${b} is wrong: ${v.reason}`);
     wrong.set(b, { header, signer, salt, plaintext, block });
-    // A wrong batch that is already final is convicted rather than dropped (SPEC section 11); a lie
-    // about its state closes the rollup, which cannot happen once the hatch is open.
-    const final = (await read(d.rollup, "isFinal", [b])) as boolean;
+    // A wrong batch that is settled, final and vouched for, is convicted rather than dropped (SPEC
+    // section 11): a payout lie is repaired, and a state lie closes the rollup at the batch before
+    // it, or moves the hatch back there if it is already open. Any other wrong batch is dropped.
+    const [final, attested] = (await Promise.all([read(d.rollup, "isFinal", [b]), read(d.rollup, "attestedCount")])) as [boolean, bigint];
+    const settled = final && b < attested;
     const payoutOnly = v.kind === "challengeTransition" && v.payoutOnly === true;
-    if (final && !payoutOnly && ((await read(d.rollup, "hatchOpen")) as boolean)) return log(`batch ${b} lied about the state, but the hatch is open`);
     // Watchers after the first wait their turn, so two do not send the same proof and one revert.
     await stagger(STAGGER_MS / 2);
     if (!(await stillLive(header))) return log(`batch ${b} was rejected on another watcher's proof`);
     const r = await send(() => challenge(me, d.rollup, b, v)).catch((e: unknown) => {
-      if (final && errorText(e).includes("AlreadyConvicted")) return null;
+      if (settled && errorText(e).includes("AlreadyConvicted")) return null;
       throw e;
     });
     if (!r) return log(`that lie in batch ${b} was already convicted`);
     const [submitted, caught] = await Promise.all([publicClient.getBlock({ blockNumber: block }), publicClient.getBlock({ blockNumber: r.blockNumber })]);
-    const what = !final ? "challenged batch" : payoutOnly ? "convicted a payout in final batch" : "convicted the state of final batch";
+    const what = !settled ? `challenged${final ? " unvouched final" : ""} batch` : payoutOnly ? "convicted a payout in settled batch" : "convicted the state of settled batch";
     log(`${what} ${b}: block ${r.blockNumber}, ${r.blockNumber - block} blocks and ${caught.timestamp - submitted.timestamp} s after it landed, tx ${r.transactionHash}`);
   };
 
-  /** Batch b and every later one are gone: back to the state before them. */
+  /**
+   * Batch b and every later one are gone: back to the state before them. Catching up on history, a
+   * drop beyond what this watchtower verified, say after it convicted an earlier batch, changes nothing.
+   */
   const rollBack = (b: bigint) => {
+    if (b >= next) return;
     state = b === 0n ? new RollupState(d.rollup) : snapshots.get(b - 1n)!.clone();
     for (const k of [...snapshots.keys()]) if (k >= b) snapshots.delete(k);
     for (const k of [...unreadable.keys()]) if (k >= b) unreadable.delete(k);
@@ -293,10 +298,10 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       const b = a.index as bigint;
       const slashed = formatEther(a.slashed as bigint);
       if (Number(a.reason) !== FRAUD_WRONG_PAYOUT) {
-        log(`batch ${b} convicted after it was final (reason ${a.reason}): ${slashed} QOR slashed; the rollup closes at the batch before it`);
+        log(`settled batch ${b} convicted (reason ${a.reason}): ${slashed} QOR slashed; the rollup closes at the batch before it`);
         return rollBack(b);
       }
-      log(`a payout in final batch ${b} convicted: ${slashed} QOR slashed; the contract voids the lie and queues the right payout`);
+      log(`a payout in settled batch ${b} convicted: ${slashed} QOR slashed; the contract voids the lie and queues the right payout`);
       const w = wrong.get(b);
       if (!w || next !== b) return;
       await verify(w.header, w.signer, w.salt, w.plaintext, w.block);
@@ -351,16 +356,23 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       }
       return;
     }
-    if (ev.eventName === "HatchOpened") log(`the escape hatch is open after batch ${(a.batches as bigint) - 1n}: every balance can now leave`);
+    if (ev.eventName === "HatchOpened") {
+      // Opening drops the batches nobody vouched for, and that has no event of its own.
+      const n = a.batches as bigint;
+      log(`the escape hatch state is batch ${n - 1n}: every balance there can now leave`);
+      if (next > n) {
+        log(`batches ${n} to ${next - 1n} are dropped with it; rolling back`);
+        rollBack(n);
+      }
+    }
   };
 
   /** Claims final payouts, pays the queue, and runs the escape hatch. Everything here is open to anyone. */
   const keeper = async () => {
     for (const [key, p] of payouts) {
       if (!((await read(d.rollup, "isFinal", [p.batch])) as boolean)) continue;
-      // Only a batch a second bonded operator vouched for pays out, until the hatch opens (SPEC section 13).
-      const [attested, hatchOpen] = (await Promise.all([read(d.rollup, "attestedCount"), read(d.rollup, "hatchOpen")])) as [bigint, boolean];
-      if (p.batch >= attested && !hatchOpen) continue;
+      // Only a batch a second bonded operator vouched for pays out (SPEC section 13).
+      if (p.batch >= ((await read(d.rollup, "attestedCount")) as bigint)) continue;
       if (((await read(d.rollup, "payoutClaim", [(p.batch << 32n) | BigInt(p.opening.index)])) as bigint) !== 0n) continue;
       const o = p.opening;
       const r = await send(() => write(me, d.rollup, "claimPayout", [p.batch, o]));
@@ -409,9 +421,10 @@ export async function runWatchtower(name: string, port: number, intervalMs: numb
       return;
     }
     const last = snapshots.get(next - 1n);
-    if (last && last.opening().accountsRoot !== ((await readHatch(hatchAt, "root")) as Hex)) return log("the hatch state is not the state this watchtower holds");
+    const [root, standing] = (await Promise.all([readHatch(hatchAt, "root"), readHatch(hatchAt, "batches")])) as [Hex, bigint];
+    if (last && last.opening().accountsRoot !== root) return log("the hatch state is not the state this watchtower holds");
     for (const [account, acct] of last?.entries() ?? []) {
-      if (acct.balance === 0n || ((await readHatch(hatchAt, "exited", [account])) as boolean)) continue;
+      if (acct.balance === 0n || ((await readHatch(hatchAt, "exitedAt", [account])) as bigint) === standing) continue;
       const p = last!.proof(account);
       const r = await send(() => writeHatch(me, hatchAt, "hatchExit", [p]));
       log(`queued ${account}'s hatch exit of ${formatEther(p.balance)} QOR: tx ${r.transactionHash}`);

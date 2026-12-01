@@ -150,8 +150,16 @@ export async function verifyReceipt(client: PublicClient, r: Receipt): Promise<C
     b.plaintextHash === h.plaintextHash;
   out.push({ id: "live", name: "the batch is live and unchanged on chain", ok: live, detail: `batch ${h.index}; the chain holds ${count}` });
 
-  const final = live && ((await read("isFinal", [BigInt(h.index)])) as boolean);
-  out.push({ id: "final", name: "the batch is final", ok: final, detail: final ? "challenge window over" : live ? "still challengeable" : "not live" });
+  // Only a final batch a second bonded operator vouched for is settled: the hatch drops one nobody
+  // vouched for, and a lie in it is rejected however old (SPEC section 11).
+  const [final, attested] = live ? ((await Promise.all([read("isFinal", [BigInt(h.index)]), read("attestedCount")])) as [boolean, bigint]) : [false, 0n];
+  const vouched = BigInt(h.index) < attested;
+  out.push({
+    id: "final",
+    name: "the batch is settled: final, and vouched for by a second bonded operator",
+    ok: final && vouched,
+    detail: !live ? "not live" : !vouched ? "nobody has vouched for it yet, so it can still be dropped" : final ? `challenge window over; vouched by ${b!.attester}` : "vouched for, still challengeable",
+  });
 
   const openingOk = (o: Opening) =>
     o.index < h.txCount &&

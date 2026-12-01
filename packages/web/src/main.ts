@@ -21,7 +21,7 @@ Promise.all([rollup.read.challengePeriod(), rollup.read.slowPeriod()]).then(([fa
   $("fast").textContent = span(fast);
   $("slow").textContent = span(slow);
 });
-if (deploymentName === "diana-v6-drill") {
+if (deploymentName !== "diana-v7") {
   $("timeline-note").textContent =
     "Every event the contract, its operators contract, its promise court and its hatch have emitted, newest first. This deployment runs every clock in minutes, for drills: an operator's real key signs batches that lie, some while every watcher is away, and the contract has to repair what they did.";
 }

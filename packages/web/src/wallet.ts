@@ -266,14 +266,14 @@ export async function refresh(el: HTMLElement) {
     lines.push("<li>No watchtower is answering this page, so your payouts and the accounts you guard cannot be listed.</li>");
   }
   if (verified) await saveLatestProof(verified.url, tokens.get(verified.url)!, a);
-  const [hatchOpen, batchCount, exited] = await Promise.all([rollup.read.hatchOpen(), hatch.read.batches(), hatch.read.exited([a])]);
-  if (hatchOpen && !exited) {
+  const [hatchOpen, batchCount, exitedAt] = await Promise.all([rollup.read.hatchOpen(), hatch.read.batches(), hatch.read.exitedAt([a])]);
+  if (hatchOpen && exitedAt !== batchCount) {
     const saved = savedProof(a);
     const last = (batchCount - 1n).toString();
     lines.push(
       saved?.batch === last
-        ? `<li><b>The rollup is closed.</b> This browser saved your receipt for its last batch, ${esc(last)}: ${qor(saved.proof.balance)}. <button type="button" id="hatch-saved">Leave with it</button></li>`
-        : `<li><b>The rollup is closed.</b> Leaving needs your receipt for its last batch, ${esc(last)}${saved ? `; this browser saved one for batch ${esc(saved.batch)}` : ""}. An operator or a reader can give you one, or use a receipt file: <input type="file" id="hatch-file" accept="application/json" /></li>`,
+        ? `<li><b>The rollup is closed.</b> This browser saved your receipt for its last vouched batch, ${esc(last)}: ${qor(saved.proof.balance)}. <button type="button" id="hatch-saved">Leave with it</button></li>`
+        : `<li><b>The rollup is closed.</b> Leaving needs your receipt for its last vouched batch, ${esc(last)}${saved ? `; this browser saved one for batch ${esc(saved.batch)}` : ""}. An operator or a reader can give you one, or use a receipt file: <input type="file" id="hatch-file" accept="application/json" /></li>`,
     );
   }
   for (const s of sent()) {
@@ -327,8 +327,11 @@ function savedProof(a: Address): SavedProof | null {
   }
 }
 
+/** Saves the account's receipt for the newest vouched batch, the one the hatch would open at. */
 async function saveLatestProof(url: string, token: string, a: Address) {
-  const res = await api<SavedProof>(url, `/proof/${a}`, undefined, token).catch(() => null);
+  const vouched = await rollup.read.attestedCount();
+  if (vouched === 0n) return;
+  const res = await api<SavedProof>(url, `/proof/${a}?batch=${vouched - 1n}`, undefined, token).catch(() => null);
   if (!res) return;
   try {
     localStorage.setItem(proofKey(a), JSON.stringify(res));
