@@ -31,12 +31,12 @@ There is no admin key. Built for [Build Before Q-Day](https://build.qorechain.io
 | Version 2 (tag `v2`), main wound down, drill closed through its hatch | `0x0a58b30e71704d427ed06e7a6b9da112299dcad7`, `0x2a668c9d703654327ab9b20e99c16188c989d06b` | `0x20f2b6be153fdcfc28eac631483e8a98759b06ee`, `0x33decd319c48ee8546c730439e0c4bb5687179f8` |
 | Version 1 (tag `v1`), wound down | `0x88be752256e55141d13d07b046f26b15b7febdf6` | `0x799af5a2cf32797e5a4da69f65919f95cc11ebba` |
 
-What has run on version 7, with hashes in [EVIDENCE.md](EVIDENCE.md) (rows 105 to 111). Each drill stopped every watchtower and had the active sequencer's real key sign a lie:
+What has run on version 7, with hashes in [EVIDENCE.md](EVIDENCE.md) (rows 105 to 112). Each drill stopped every watchtower and had the active sequencer's real key sign a lie:
 
 - **A sequencer lying alone.** It minted 3 QOR for itself in a batch nobody vouched for, and the batch went final unwatched. When the hatch opened, it opened at the newest vouched batch: the lie and an honest batch nobody had vouched for were dropped, unpunished, and the liar's hatch exit was refused. The readers came back, carried alice and bob out with their balances before the lie, and refunded both deposits the dropped batches had taken or left waiting.
 - **Two operators colluding.** One minted 3 QOR for itself and the other vouched for it; then a decoy on top, vouched for too. The voucher's bond withdrawal was refused once both were final, because a vouch holds a bond for a day. The voucher convicted its own decoy, which closed the rollup at the lie, and the liar took its hatch exit. Then the readers came back and convicted the lie with the hatch already open, 470 s after it landed: the hatch moved back, and the liar's 3 QOR exit was voided before a wei of it was paid.
 - **Two gaps found and fixed:** the services' windows listed more contracts than the chain allows, which let a standby take over on both drills; and a returning watchtower could have paid a hatch exit from a lying state before its replay convicted it.
-- **The main deployment:** deposits, and a promised payment.
+- **The main deployment:** deposits, and a promised payment whose proof of payment passes every check once its batch is settled.
 
 Version 7 answers three gaps a review of version 6 found, each reproduced by a test that passed against the version 6 code (`SPEC.md`, "Changes from version 6"). Version 6 (rows 95 to 100) ran the repairs: a final payout lie never paid and repaired, a final state lie that closed the rollup and carried everyone out, and deposits stopped where the bonds stopped.
 
@@ -67,7 +67,7 @@ pnpm test                                     # 144 contract tests + 17 library 
 LIVE=1 pnpm --filter @exitgov/core test       # one more test checks a signature against the live pqcVerify
 cd packages/services
 npx tsx src/cli.ts info                       # version 7 main; DEPLOYMENT=diana-v7-drill or diana-v7-alone for the drills
-npx tsx src/cli.ts verify ../../evidence/2026-11-22-v6-proof-of-payment.json
+npx tsx src/cli.ts verify ../../evidence/2026-12-01-v7-proof-of-payment.json
 ```
 
 The same file can be dropped on the web page, which checks it in the browser.
