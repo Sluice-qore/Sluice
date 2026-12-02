@@ -17,6 +17,8 @@ A sluice is a gate that lets water out at a set rate and can be shut at once, an
 
 There's no admin key. We built Sluice for [Build Before Q-Day](https://build.qorechain.io), Protocol Builders track, and it runs on testnet only. If you're reviewing it, start with [JUDGES.md](JUDGES.md) and `pnpm judge`.
 
+**Try it:** <https://15-252-160-169.sslip.io> is the live page, with the operators' services behind it ([Use it](#use-it)).
+
 ## Live on QoreChain testnet
 
 | Deployment | `ExitGovernor` | `Adjudicator` |
@@ -31,18 +33,38 @@ There's no admin key. We built Sluice for [Build Before Q-Day](https://build.qor
 | Version 2 (tag `v2`), main wound down, drill closed through its hatch | `0x0a58b30e71704d427ed06e7a6b9da112299dcad7`, `0x2a668c9d703654327ab9b20e99c16188c989d06b` | `0x20f2b6be153fdcfc28eac631483e8a98759b06ee`, `0x33decd319c48ee8546c730439e0c4bb5687179f8` |
 | Version 1 (tag `v1`), wound down | `0x88be752256e55141d13d07b046f26b15b7febdf6` | `0x799af5a2cf32797e5a4da69f65919f95cc11ebba` |
 
-On version 7 we ran two drills alongside the main deployment, and every hash is in [EVIDENCE.md](EVIDENCE.md), rows 105 to 113. In each drill we stopped every watchtower and had the active sequencer's real key sign a lie.
+On version 7 we ran two drills alongside the main deployment, and every hash is in [EVIDENCE.md](EVIDENCE.md), rows 105 to 114. In each drill we stopped every watchtower and had the active sequencer's real key sign a lie.
 
 - **A sequencer lying alone.** It minted 3 QOR for itself in a batch nobody vouched for, and the batch went final with nobody watching. The hatch then opened at the newest vouched batch. That dropped the lie, and an honest batch nobody had vouched for, without punishing anyone, and the liar's hatch exit was refused. When the readers came back, they carried alice and bob out with their balances from before the lie, and refunded both deposits the dropped batches had taken or left waiting.
 - **Two operators colluding.** One minted 3 QOR for itself and the other vouched for it. Then they put a decoy batch on top, vouched for too. Once both were final the voucher tried to withdraw its bond, and was refused, because a vouch holds a bond for a day. The voucher then convicted its own decoy, which closed the rollup at the lie, and the liar took its hatch exit. Then the readers came back and convicted the lie with the hatch already open, 470 s after it landed. The hatch moved back, and the liar's 3 QOR exit was voided before a single wei of it was paid.
 - **Two gaps, found and fixed.** The services' EVM windows listed more contracts than the chain allows, which let a standby take over on both drills. And a watchtower coming back online could have paid a hatch exit from a lying state before its replay convicted the lie.
 - **The main deployment** took deposits and a promised payment, and that payment's proof passes every check now that its batch is settled.
+- **Hosted.** Main's services moved to a server, and a fresh account used it through the public address alone: it bound its key, deposited, paid and exited (row 114).
 
 Version 7 closes three gaps we found reviewing version 6. We reproduced each one with a test that passed against the version 6 code (see "Changes from version 6" in `SPEC.md`). Version 6 (rows 95 to 100) ran the repairs: a final payout lie that was never paid and got repaired, a final state lie that closed the rollup and carried everyone out, and deposits stopped where the bonds stopped.
 
 Version 5 (rows 84 to 94) ran the stakes and the readers: a voucher slashed along with the liar, a reader's demand answered, a silent sequencer fined, the bond growing with the escrow, a final lie convicted, and the escape hatch, with exits from saved receipts and rewards for whoever queued them. Its drills turned up five gaps, all fixed (rows 88, 90, 92, 93). One skipped vouch held back every later one. A returning watchtower paid a lie's claim seconds before convicting it. Restarted watchtowers stalled re-convicting. The RPC's 128 KiB request limit capped batches at nine signed transfers. And promises ignored the queue.
 
 Version 4 (rows 69 to 81) ran the standby sequencers: a silent sequencer probed and replaced, the first sequencer back as a standby, an unbonded one replaced at once, a proof of payment across a takeover, a bond withdrawn, and three more kinds of lie proven wrong live. Version 3 (rows 56 to 66) ran private deposits, guarded accounts, proofs of payment, promises kept and broken, and the cap drill. Versions 1 and 2 ran the rest (rows 1 to 55): the minting, redirecting and unbalanced drills, attestations and the slow path, the no-forced-reveal rule, sign-in, forced exits, and the escape hatch emptying a rollup. Versions 1 to 5 are wound down through their hatches (rows 67, 68, 82, 83, 101 to 104).
+
+## Use it
+
+The page is at <https://15-252-160-169.sslip.io>. Its board, history and receipt checks read the chain directly. Deposits, payments and exits go to the operators' services behind the same address, each under `/api/<its port>`, which run on one AWS server in Mumbai ([`deploy/`](deploy)).
+
+From the CLI, with a testnet account of your own:
+
+```bash
+cd packages/services
+npx tsx src/cli.ts keys new me                 # prints its qor1… and 0x… addresses; the mnemonic stays in .keys/
+# fund the qor1… address from https://dashboard.qorechain.io/faucet, then:
+npx tsx src/cli.ts setup me                    # register its ML-DSA-87 key on QoreChain
+npx tsx src/cli.ts window me 2                 # an EVM window for its transactions
+npx tsx src/cli.ts bind me                     # bind that key in the rollup contract
+npx tsx src/cli.ts deposit me 1                # main's minimum deposit is 1 QOR
+export SERVICES=https://15-252-160-169.sslip.io/api
+npx tsx src/cli.ts transfer me 0x… 0.2 --ref "invoice 1"    # prints the sequencer's promise
+npx tsx src/cli.ts exit me 0x… 0.3             # paid once its batch is final, an hour after a vouch
+```
 
 ## The six requirements
 
@@ -156,7 +178,8 @@ npx tsx src/cli.ts withdraw-bond sequencer              # a day after it was rep
 - **Batches hold nine signed transfers.** The public RPC refuses requests over 128 KiB, and each user transaction carries its 4,627-byte ML-DSA-87 signature (row 92). Gas would allow 32 (`contracts/test/Gas.t.sol`), and a batch of inbox entries, which carry no signature, can hold 32.
 - **Slashed QOR belongs to nobody.** Half of each slashed bond goes into a reserve that pays for repairs, or into the escrow when a conviction closes the rollup. Whatever the repairs don't use stays in the contract after every balance has left, owned by no account (rows 68, 82, 113).
 - **Gas is charged on the limit.** The chain charges at least half of a transaction's gas limit (EVIDENCE row 32).
-- **The services use one public RPC,** which refused every request from all three of them twice on 20 Nov (row 29).
+- **Every service runs on one server.** The operators' and readers' services share one AWS machine that the team runs. If it stops, nothing is sequenced, vouched for or paid until it's back; deposits wait in the inbox, and once one has waited two hours anyone can open the escape hatch.
+- **The services use one public RPC,** which refused every request from all three of them twice on 20 Nov (row 29). It also rate-limits by address and refuses many requests at once, so the services read its logs one chunk at a time and back off when refused (row 114).
 - **Deposits need an EVM wallet.** QoreX signs the rollup's messages, but a deposit is an EVM transaction from the account itself, inside an EVM window.
 - **Not audited.**
 
