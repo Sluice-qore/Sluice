@@ -1,4 +1,4 @@
 interface ImportMetaEnv {
-  readonly VITE_SEQUENCER?: string;
-  readonly VITE_WATCHTOWERS?: string;
+  /** Where the services answer on a hosted page: the one on port p at `${VITE_SERVICES}/p`. */
+  readonly VITE_SERVICES?: string;
 }

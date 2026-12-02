@@ -34,8 +34,9 @@ const deployment = byName[deploymentName];
 if (!deployment) throw new Error(`no version 7 deployment named ${deploymentName}`);
 const port = ports[deploymentName] ?? 8787;
 const watchers = deployment.watchers.map((w) => w.toLowerCase() as Address);
+const service = (p: number) => (import.meta.env.VITE_SERVICES ? `${import.meta.env.VITE_SERVICES}/${p}` : `http://localhost:${p}`);
 
-/** Each operator's sequencer API; ?operators=<address>=<url>,... points a hosted page elsewhere. */
+/** Each operator's sequencer API; ?operators=<address>=<url>,... points the page elsewhere. */
 const operatorApis = new Map<string, string>(
   params.get("operators")
     ? params
@@ -43,7 +44,7 @@ const operatorApis = new Map<string, string>(
         .split(",")
         .map((x) => x.split("=") as [string, string])
         .map(([a, u]) => [a.toLowerCase(), u])
-    : [[deployment.sequencer.toLowerCase(), `http://localhost:${port}`], ...watchers.map((w, i): [string, string] => [w, `http://localhost:${port + 3 + i}`])],
+    : [[deployment.sequencer.toLowerCase(), service(port)], ...watchers.map((w, i): [string, string] => [w, service(port + 3 + i)])],
 );
 
 export const config = {
@@ -62,11 +63,8 @@ export const config = {
   readers: deployment.readers.map((r) => r.toLowerCase() as Address),
   /** The ML-KEM-1024 keys a deposit's opening is sealed to: every operator's and every reader's. */
   kemKeys: deployment.kemKeys,
-  // The services are ours; a page served elsewhere can point at them with ?operators=…&watchtowers=…
   operatorApis,
-  watchtowerApis: (params.get("watchtowers") ?? import.meta.env.VITE_WATCHTOWERS ?? [1, 2, 5, 6].map((k) => `http://localhost:${port + k}`).join(","))
-    .split(",")
-    .filter(Boolean),
+  watchtowerApis: (params.get("watchtowers")?.split(",") ?? [1, 2, 5, 6].map((k) => service(port + k))).filter(Boolean),
 };
 
 export const chain = defineChain({

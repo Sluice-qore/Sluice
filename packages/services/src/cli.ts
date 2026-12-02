@@ -29,7 +29,7 @@ import {
 } from "@exitgov/core";
 import type { AccountProof, Address, BatchHeader, Hex, Opening, Payment } from "@exitgov/core";
 import { deployAdjudicator, deployGovernor, publicClient, read, readOps, write, writeCourt, writeHatch, writeOps } from "./chain.js";
-import { basePort, DEPLOYMENT, deploymentFile, diana, loadDeployment, operatorApis, operators, STATE_DIR } from "./config.js";
+import { basePort, DEPLOYMENT, deploymentFile, diana, loadDeployment, operatorApis, operators, serviceUrl, STATE_DIR } from "./config.js";
 import type { Deployment } from "./config.js";
 import { drillFile, drillRecord, lyingBatch } from "./drill.js";
 import type { DrillKind } from "./drill.js";
@@ -90,6 +90,7 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   status [name...]                balance, ML-DSA-87 key, KEM key and EVM window
   setup <name> [--kem]            register the ML-DSA-87 key (and the ML-KEM key with --kem)
   window <name> <max QOR>         open an EVM window (17,280 blocks), for any target
+  bind <name>                     bind the account's registered ML-DSA-87 key in the rollup contract
   fund <from> <to> <QOR>          send QOR between accounts
   deploy [--drill]                deploy from the sequencer: main, or the drill deployment's short clocks
   info                            the deployed rollup: keys, escrow, budget, books, batches, queue
@@ -135,7 +136,8 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
 
   Names stand for our accounts; <to> may also be a 0x address.
   SEQUENCER and WATCHTOWER set the service URLs (default: the active operator's sequencer API, and
-  the first watchtower one port above the deployment's base port).`;
+  the first watchtower one port above the deployment's base port). SERVICES=<url> uses hosted
+  services, the one on port p at <url>/p.`;
 
 async function main(argv: string[]) {
   const [cmd, ...args] = argv;
@@ -180,6 +182,17 @@ async function main(argv: string[]) {
     case "window": {
       const a = await loadActor(need(args[0], "name"));
       console.log(`window opened: ${await openWindow(a, BigInt(need(args[1], "max QOR")) * QOR)}`);
+      return;
+    }
+    case "bind": {
+      const d = loadDeployment();
+      const a = await loadActor(need(args[0], "name"));
+      if (BigInt((await read(d.rollup, "keyHash", [a.evm])) as Hex) !== 0n) {
+        console.log(`${a.name}'s key is already bound`);
+        return;
+      }
+      const r = await write(a, d.rollup, "bindKey", [a.evm]);
+      console.log(`${a.name}'s ML-DSA-87 key bound in the contract: ${r.transactionHash}`);
       return;
     }
     case "fund": {
@@ -237,7 +250,8 @@ async function main(argv: string[]) {
       const d = loadDeployment();
       console.log(`${DEPLOYMENT}: rollup ${d.rollup} (adjudicator ${d.adjudicator}) on ${d.network}`);
       console.log(`signing prefix: ${hexToString((await read(d.rollup, "signingPrefix")) as `0x${string}`)}`);
-      for (const name of ["sequencer", "watcher-1", "watcher-2", "auditor", "reader-2"]) {
+      const held = keyNames();
+      for (const name of ["sequencer", "watcher-1", "watcher-2", "auditor", "reader-2"].filter((n) => held.includes(n))) {
         const a = await loadActor(name);
         const bound = await read(d.rollup, "keyHash", [a.evm]);
         console.log(`${name.padEnd(10)} bound key ${bound === keccak256(bytesToHex(a.pq.publicKey)) ? "matches" : "DIFFERS FROM"} our ML-DSA-87 key`);
@@ -585,7 +599,7 @@ async function main(argv: string[]) {
   }
 }
 
-const WATCHTOWER = process.env.WATCHTOWER ?? `http://localhost:${basePort() + 1}`;
+const WATCHTOWER = process.env.WATCHTOWER ?? serviceUrl(basePort() + 1);
 
 /** The active sequencer's API: the operator the contract names now. */
 async function sequencerApi(d: Deployment): Promise<string> {

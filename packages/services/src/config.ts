@@ -63,6 +63,9 @@ export interface Deployment {
 const BASE_PORTS: Record<string, number> = { "diana-v7": 8787, "diana-v7-drill": 8797, "diana-v7-alone": 8807, "diana-v6": 8787, "diana-v6-drill": 8797 };
 export const basePort = () => BASE_PORTS[DEPLOYMENT] ?? 8787;
 
+/** Where the service on port p answers: on localhost, or at `${SERVICES}/p` when they are hosted. */
+export const serviceUrl = (p: number) => (process.env.SERVICES ? `${process.env.SERVICES}/${p}` : `http://localhost:${p}`);
+
 /**
  * Each operator's sequencer API: the first sequencer's on the base port, each watcher's three and
  * four above it (its watchtower is one and two above). OPERATOR_APIS=<address>=<url>,... overrides.
@@ -72,8 +75,8 @@ export function operatorApis(d: Deployment): Map<string, string> {
   if (given.length > 0) return new Map(given.map((x) => x.split("=") as [string, string]).map(([a, u]) => [a.toLowerCase(), u]));
   const base = basePort();
   return new Map([
-    [d.sequencer.toLowerCase(), `http://localhost:${base}`],
-    ...d.watchers.map((w, i): [string, string] => [w.toLowerCase(), `http://localhost:${base + 3 + i}`]),
+    [d.sequencer.toLowerCase(), serviceUrl(base)],
+    ...d.watchers.map((w, i): [string, string] => [w.toLowerCase(), serviceUrl(base + 3 + i)]),
   ]);
 }
 
