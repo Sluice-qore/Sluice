@@ -1,13 +1,13 @@
 # For judges
 
-Exit Governor is a payments rollup on QoreChain testnet, settled by its own contracts on the EVM lane. It is built so that a bridge cannot be drained faster than its watchers can react, the public cannot read who paid whom, a stolen key cannot empty an account, and users can always leave. Every batch, vouch, alarm, promise, takeover and reader's demand is signed with ML-DSA-87 and checked on chain through `pqcVerify`; batch data and deposit recipients are sealed with ML-KEM-1024. Every operator stakes a bond that grows with the escrow, and loses it for a batch it signed or vouched for that is proven wrong, even after the batch is final. A batch is settled only once it is final and a second bonded operator has vouched for it: only then does it pay out, and only then can the escape hatch open at it. A settled batch proven wrong is repaired: a lying payout is replaced by the right one, and a lie about the state closes the rollup at the batch before it, or moves the hatch back there if it is already open.
+Sluice (first called Exit Governor, hence `ExitGovernor` and `exitgov`) is a payments rollup on QoreChain testnet, settled by its own contracts on the EVM lane. It is built so that a bridge cannot be drained faster than its watchers can react, the public cannot read who paid whom, a stolen key cannot empty an account, and users can always leave. Every batch, vouch, alarm, promise, takeover and reader's demand is signed with ML-DSA-87 and checked on chain through `pqcVerify`; batch data and deposit recipients are sealed with ML-KEM-1024. Every operator stakes a bond that grows with the escrow, and loses it for a batch it signed or vouched for that is proven wrong, even after the batch is final. A batch is settled only once it is final and a second bonded operator has vouched for it: only then does it pay out, and only then can the escape hatch open at it. A settled batch proven wrong is repaired: a lying payout is replaced by the right one, and a lie about the state closes the rollup at the batch before it, or moves the hatch back there if it is already open.
 
 ## Check it in one command
 
 Needs Node 22+, pnpm and [Foundry](https://getfoundry.sh). No keys, no accounts.
 
 ```bash
-git clone --recurse-submodules <this repo> && cd exit-governor
+git clone --recurse-submodules https://github.com/Sluice-qore/Sluice.git && cd Sluice
 pnpm install
 pnpm judge
 ```
