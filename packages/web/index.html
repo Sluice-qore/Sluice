@@ -5,114 +5,134 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Sluice</title>
     <meta name="description" content="A post-quantum payments rollup on QoreChain: money leaves slowly enough for a watcher to stop a theft, and a stolen key can only take what its owner allowed." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230369a1'/%3E%3Cpath d='M9 7v18M23 7v18' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3Crect x='11.5' y='8.5' width='9' height='8' rx='1.5' fill='%237dd3fc'/%3E%3Cpath d='M7 22c2.2 1.6 4.4 1.6 6.5 0s4.3-1.6 6.5 0 4.3 1.6 6 0' stroke='%23bae6fd' stroke-width='1.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%2367e8f9'/%3E%3Cpath d='M9 7v18M23 7v18' stroke='%23050505' stroke-width='2.4' stroke-linecap='round'/%3E%3Crect x='11.5' y='8.5' width='9' height='8' rx='1.5' fill='%23050505'/%3E%3Cpath d='M7 22c2.2 1.6 4.4 1.6 6.5 0s4.3-1.6 6.5 0 4.3 1.6 6 0' stroke='%23050505' stroke-width='1.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&family=Krona+One&display=swap" />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
     <div class="landing">
-      <header class="l-nav">
-        <a class="brand" href="#/">
-          <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0369a1" /><path d="M9 7v18M23 7v18" stroke="#fff" stroke-width="2.4" stroke-linecap="round" /><rect x="11.5" y="8.5" width="9" height="8" rx="1.5" fill="#7dd3fc" /><path d="M7 22c2.2 1.6 4.4 1.6 6.5 0s4.3-1.6 6.5 0 4.3 1.6 6 0" stroke="#bae6fd" stroke-width="1.8" fill="none" stroke-linecap="round" /></svg>
-          <span>Sluice</span>
-        </a>
-        <nav>
-          <a href="#/how">How it works</a>
-          <a href="#/verify">Verify a receipt</a>
-          <a href="https://github.com/Sluice-qore/Sluice">GitHub</a>
-        </nav>
-        <a class="btn" href="#/overview">Open the app</a>
-      </header>
-
       <section class="l-hero">
+        <canvas id="gate" aria-hidden="true"></canvas>
+        <header class="l-nav">
+          <a class="brand" href="#/">
+            <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#67e8f9" /><path d="M9 7v18M23 7v18" stroke="#050505" stroke-width="2.4" stroke-linecap="round" /><rect x="11.5" y="8.5" width="9" height="8" rx="1.5" fill="#050505" /><path d="M7 22c2.2 1.6 4.4 1.6 6.5 0s4.3-1.6 6.5 0 4.3 1.6 6 0" stroke="#050505" stroke-width="1.8" fill="none" stroke-linecap="round" /></svg>
+            <span>Sluice</span>
+          </a>
+          <nav>
+            <a href="#/how">How it works</a>
+            <a href="#/verify">Verify</a>
+            <a href="https://github.com/Sluice-qore/Sluice">GitHub</a>
+          </nav>
+          <a class="btn" href="#/overview">Open the app</a>
+        </header>
+        <div class="signal" id="signal">
+          <b><i></i><span id="signal-state">Reading the chain</span></b>
+          <small><span id="clock">UTC --:--:--</span> · <span id="signal-block">block …</span></small>
+        </div>
+        <h1 class="giant top" aria-label="The gate holds">THE GATE</h1>
+        <p class="giant bottom" aria-hidden="true">HOLDS</p>
         <div class="hero-copy">
-          <span class="eyebrow"><i></i>Live on QoreChain testnet</span>
-          <h1>Payments that can't be drained.</h1>
-          <p>Sluice is a post-quantum payments rollup on QoreChain. Money leaves through a metered gate, slowly enough for a watcher to stop a theft, and every batch is signed with ML-DSA-87 and checked on chain.</p>
+          <p><b>Payments that can't be drained.</b></p>
+          <p>Sluice is a post-quantum payments rollup on QoreChain. Money leaves through a metered gate, slowly enough for a watcher to stop a theft.</p>
           <div class="cta">
             <a class="btn" href="#/overview">Open the app</a>
             <a class="btn ghost" href="#/account/pay">Make a payment</a>
           </div>
         </div>
-        <div class="hero-art" aria-hidden="true">
-          <svg viewBox="0 0 480 380">
-            <defs>
-              <linearGradient id="pool" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#38bdf8" stop-opacity="0.55" /><stop offset="1" stop-color="#0369a1" stop-opacity="0.85" /></linearGradient>
-              <linearGradient id="low" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#38bdf8" stop-opacity="0.35" /><stop offset="1" stop-color="#0369a1" stop-opacity="0.6" /></linearGradient>
-              <clipPath id="card"><rect x="20" y="40" width="440" height="300" rx="28" /></clipPath>
-            </defs>
-            <rect x="20" y="40" width="440" height="300" rx="28" class="art-bg" />
-            <g clip-path="url(#card)">
-              <path class="wave" d="M20 150 q27 -10 55 0 t55 0 t55 0 t55 0 V346 H20 Z" fill="url(#pool)" />
-              <path d="M268 286 q24 -6 48 0 t48 0 t48 0 t48 0 V346 H268 Z" fill="url(#low)" />
-              <path class="flow" d="M222 300 C 250 300 260 296 300 296 S 380 300 440 296" />
-            </g>
-            <rect x="196" y="70" width="18" height="250" rx="5" class="post" />
-            <rect x="262" y="70" width="18" height="250" rx="5" class="post" />
-            <rect x="186" y="62" width="104" height="16" rx="6" class="post" />
-            <rect x="214" y="96" width="48" height="186" rx="6" class="gate" />
-            <path d="M226 124h24M226 146h24M226 168h24M226 190h24M226 212h24M226 234h24M226 256h24" class="gate-lines" />
-          </svg>
-          <div class="chip c1"><b>ML-DSA-87</b> signs every batch</div>
-          <div class="chip c2"><b id="l-budget">A metered budget</b> can leave at once</div>
-          <div class="chip c3"><b>One watcher</b> can freeze payouts</div>
+        <a class="scroll" href="#/how" aria-label="Scroll to how it works"><i></i>Scroll</a>
+      </section>
+
+      <section class="statement reveal" id="how">
+        <p class="kicker">The problem</p>
+        <h2>Bridges and rollups have lost far more money through unchecked exits than through broken signatures.</h2>
+        <h2 class="dim">So Sluice meters the way out.</h2>
+      </section>
+
+      <section class="contrast">
+        <div>
+          <p class="kicker">What we left out</p>
+          <ul>
+            <li>Admin keys</li>
+            <li>Unmetered exits</li>
+            <li>One operator's word</li>
+            <li>Public deposit recipients</li>
+            <li>Taking our word for it</li>
+          </ul>
+        </div>
+        <div>
+          <p class="kicker accent">What we built instead</p>
+          <ul>
+            <li>An exit budget</li>
+            <li>Two bonds a payout</li>
+            <li>Bonded watchers</li>
+            <li>Sealed deposits</li>
+            <li>Receipts anyone can check</li>
+          </ul>
         </div>
       </section>
+
+      <div class="ticker" aria-hidden="true">
+        <div>
+          <span>01. ML-DSA-87 batch signatures</span><span>02. pqcVerify on chain</span><span>03. ML-KEM-1024 sealed data</span><span>04. A metered exit budget</span><span>05. Bonded watchers</span><span>06. An escape hatch</span><span>07. No admin key</span>
+          <span>01. ML-DSA-87 batch signatures</span><span>02. pqcVerify on chain</span><span>03. ML-KEM-1024 sealed data</span><span>04. A metered exit budget</span><span>05. Bonded watchers</span><span>06. An escape hatch</span><span>07. No admin key</span>
+        </div>
+      </div>
 
       <section class="strip" id="landing-stats">
         <div><span>Held in escrow</span><b>…</b></div>
         <div><span>Batches vouched for</span><b>…</b></div>
         <div><span>Watchtowers agreeing</span><b>…</b></div>
-        <div><span>Latest block</span><b>…</b></div>
-      </section>
-
-      <section class="l-section" id="how">
-        <span class="eyebrow">Why Sluice</span>
-        <h2>Limits on the way out, at every level</h2>
-        <p class="l-lede">Bridges and rollups have lost far more money through unchecked exits than through broken signatures. Sluice meters the way out, and keeps it open when every operator stops.</p>
-          <div class="features">
-            <div class="card feature">
-              <h2><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M8.5 12l2.5 2.5 4.5-5" /></svg>Signed, balanced batches</h2>
-              <p>Every batch carries the sequencer's ML-DSA-87 signature, checked on chain with QoreChain's <code>pqcVerify</code>, and books that balance. Anyone can prove a batch wrong during its window.</p>
-            </div>
-            <div class="card feature">
-              <h2><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" /><circle cx="17" cy="10" r="2.5" /><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M14 20c0-2.4 1.3-4.3 3-4.3s4 1.9 4 4.3" /></svg>No vouch, no payout</h2>
-              <p>A batch a second bonded operator vouches for is final after <span id="fast">its challenge window</span>; one nobody vouches for waits <span id="slow">longer</span>, and pays nothing until someone does.</p>
-            </div>
-            <div class="card feature">
-              <h2><svg viewBox="0 0 24 24"><path d="M6 4v16M18 4v16" /><path d="M9 6h6v6H9z" /><path d="M4 18c2 1.4 4 1.4 6 0s4-1.4 6 0 4 1.4 4 0" /></svg>A metered gate</h2>
-              <p>Exits leave through a budget sized to the escrow, first come, first served. Any watcher can freeze payouts with a signed alarm; lifting it takes all of them.</p>
-            </div>
-            <div class="card feature">
-              <h2><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6" /><path d="M4 4v4.6h4.6" /></svg>Lies get repaired</h2>
-              <p>A settled batch proven wrong is still convicted. A lying payout is voided and the right one queued; a lie about the state closes the rollup at the batch before it, and moves an open hatch back.</p>
-            </div>
-            <div class="card feature">
-              <h2><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></svg>Private, promised payments</h2>
-              <p>Deposit recipients and batch data are sealed with ML-KEM-1024 to the operators and readers. Each payment comes with the sequencer's promise to include it, backed by its bond.</p>
-            </div>
-            <div class="card feature">
-              <h2><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /><path d="M12 7v5l3 2" /><path d="M16 3h5v5" /></svg>Guarded accounts</h2>
-              <p>An account can set an hourly cap and a guardian who can freeze it but never spend. Loosening waits a day, so a stolen key takes at most one hour's cap before the guardian freezes it.</p>
-            </div>
-          </div>
-          <div class="card">
-            <h2>There is always a way out</h2>
-            <p class="muted">If the sequencer ignores you, force any transaction on chain. If it stops, a bonded watcher takes its place. If every operator stops, anyone can open the escape hatch, and every account leaves with its balance in the newest vouched batch. There is no admin key.</p>
-            <div class="links">
-              <a href="https://github.com/Sluice-qore/Sluice">Source on GitHub</a>
-              <a href="https://github.com/Sluice-qore/Sluice/blob/master/SPEC.md">Specification</a>
-              <a href="https://github.com/Sluice-qore/Sluice/blob/master/THREAT_MODEL.md">Threat model</a>
-              <a href="https://github.com/Sluice-qore/Sluice/blob/master/EVIDENCE.md">Evidence</a>
-            </div>
-          </div>
+        <div><span>Can leave at once</span><b id="l-budget">…</b></div>
       </section>
 
       <section class="l-section">
-        <span class="eyebrow">A payment, start to finish</span>
-        <h2>How money moves through Sluice</h2>
+        <p class="kicker">Six limits</p>
+        <h2 class="section-title">ON THE WAY OUT</h2>
+        <div class="caps">
+          <article>
+            <span class="n">( 01 / 06 )</span>
+            <h3>Signed, balanced batches</h3>
+            <p>Every batch carries the sequencer's ML-DSA-87 signature, checked on chain with QoreChain's <code>pqcVerify</code>, and books that balance. Anyone can prove a batch wrong during its window.</p>
+            <div class="tags"><span>ML-DSA-87</span><span>pqcVerify</span><span>Fraud proofs</span></div>
+          </article>
+          <article>
+            <span class="n">( 02 / 06 )</span>
+            <h3>No vouch, no payout</h3>
+            <p>A batch a second bonded operator vouches for is final after <span id="fast">its challenge window</span>; one nobody vouches for waits <span id="slow">longer</span>, and pays nothing until someone does.</p>
+            <div class="tags"><span>Bonds</span><span>Vouches</span><span>Finality</span></div>
+          </article>
+          <article>
+            <span class="n">( 03 / 06 )</span>
+            <h3>A metered gate</h3>
+            <p>Exits leave through a budget sized to the escrow, first come, first served. Any watcher can freeze payouts with a signed alarm; lifting it takes all of them.</p>
+            <div class="tags"><span>Exit budget</span><span>Alarms</span><span>Freeze</span></div>
+          </article>
+          <article>
+            <span class="n">( 04 / 06 )</span>
+            <h3>Lies get repaired</h3>
+            <p>A settled batch proven wrong is still convicted. A lying payout is voided and the right one queued; a lie about the state closes the rollup at the batch before it, and moves an open hatch back.</p>
+            <div class="tags"><span>Convictions</span><span>Slashing</span><span>Repairs</span></div>
+          </article>
+          <article>
+            <span class="n">( 05 / 06 )</span>
+            <h3>Private, promised payments</h3>
+            <p>Deposit recipients and batch data are sealed with ML-KEM-1024 to the operators and readers. Each payment comes with the sequencer's promise to include it, backed by its bond.</p>
+            <div class="tags"><span>ML-KEM-1024</span><span>Promises</span><span>Readers</span></div>
+          </article>
+          <article>
+            <span class="n">( 06 / 06 )</span>
+            <h3>Guarded accounts</h3>
+            <p>An account can set an hourly cap and a guardian who can freeze it but never spend. Loosening waits a day, so a stolen key takes at most one hour's cap before the guardian freezes it.</p>
+            <div class="tags"><span>Caps</span><span>Guardians</span><span>Delays</span></div>
+          </article>
+        </div>
+      </section>
+
+      <section class="l-section">
+        <p class="kicker">A payment, start to finish</p>
+        <h2 class="section-title">HOW MONEY MOVES</h2>
         <ol class="steps">
           <li><b>Deposit</b><span>QOR goes into the contract, its recipient sealed with ML-KEM-1024 to the operators and readers.</span></li>
           <li><b>Pay</b><span>You sign the payment in QoreX. The sequencer answers with a signed promise to include it, backed by its bond.</span></li>
@@ -122,8 +142,20 @@
         </ol>
       </section>
 
+      <section class="l-section way-out">
+        <p class="kicker">If everything else fails</p>
+        <h2 class="section-title">THERE IS ALWAYS A WAY OUT</h2>
+        <p class="l-lede">If the sequencer ignores you, force any transaction on chain. If it stops, a bonded watcher takes its place. If every operator stops, anyone can open the escape hatch, and every account leaves with its balance in the newest vouched batch. There is no admin key.</p>
+        <div class="links">
+          <a href="https://github.com/Sluice-qore/Sluice">Source ↗</a>
+          <a href="https://github.com/Sluice-qore/Sluice/blob/master/SPEC.md">Specification ↗</a>
+          <a href="https://github.com/Sluice-qore/Sluice/blob/master/THREAT_MODEL.md">Threat model ↗</a>
+          <a href="https://github.com/Sluice-qore/Sluice/blob/master/EVIDENCE.md">Evidence ↗</a>
+        </div>
+      </section>
+
       <section class="l-cta">
-        <h2>Watch it run, or try it yourself</h2>
+        <h2 class="giant-cta">OPEN THE GATE</h2>
         <p>The dashboard reads the contract straight from QoreChain's public RPC, so nothing on it depends on trusting us. Connect QoreX to deposit, pay and exit, or check any receipt in your browser.</p>
         <div class="cta">
           <a class="btn" href="#/overview">Open the app</a>
@@ -140,7 +172,7 @@
     <div class="shell">
       <aside class="sidebar">
         <a class="brand" href="#/">
-          <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0369a1" /><path d="M9 7v18M23 7v18" stroke="#fff" stroke-width="2.4" stroke-linecap="round" /><rect x="11.5" y="8.5" width="9" height="8" rx="1.5" fill="#7dd3fc" /><path d="M7 22c2.2 1.6 4.4 1.6 6.5 0s4.3-1.6 6.5 0 4.3 1.6 6 0" stroke="#bae6fd" stroke-width="1.8" fill="none" stroke-linecap="round" /></svg>
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#67e8f9" /><path d="M9 7v18M23 7v18" stroke="#050505" stroke-width="2.4" stroke-linecap="round" /><rect x="11.5" y="8.5" width="9" height="8" rx="1.5" fill="#050505" /><path d="M7 22c2.2 1.6 4.4 1.6 6.5 0s4.3-1.6 6.5 0 4.3 1.6 6 0" stroke="#050505" stroke-width="1.8" fill="none" stroke-linecap="round" /></svg>
           <span>Sluice<small>Post-quantum payments rollup</small></span>
         </a>
         <nav class="nav" aria-label="Pages">

@@ -281,11 +281,14 @@ export function renderNetwork(el: HTMLElement, b: Board) {
     </div>`;
 }
 
-/** The landing page's live strip, and the budget on its gate drawing. */
-export function renderLanding(strip: HTMLElement, budget: HTMLElement, b: Board) {
-  const values = [qor(b.escrow), `${b.attested} of ${b.batchCount}`, `${agreeing(b)} of ${b.watchtowers.length}`, b.block.toLocaleString("en")];
+/** The landing page's live strip, and its signal: whether payouts flow, as of which block. */
+export function renderLanding(strip: HTMLElement, signal: HTMLElement, b: Board) {
+  const values = [qor(b.escrow), `${b.attested} of ${b.batchCount}`, `${agreeing(b)} of ${b.watchtowers.length}`, qor(b.capacity)];
   strip.querySelectorAll("b").forEach((el, i) => (el.textContent = values[i]!));
-  budget.textContent = qor(b.capacity);
+  const frozen = b.frozenUntil > b.now;
+  signal.classList.toggle("alert", frozen || b.hatchOpen);
+  signal.querySelector("#signal-state")!.textContent = b.hatchOpen ? "Hatch open" : frozen ? "Payouts frozen" : "Gate open · payouts flowing";
+  signal.querySelector("#signal-block")!.textContent = `block ${b.block.toLocaleString("en")}`;
 }
 
 export function renderLive(el: HTMLElement, b: Board) {

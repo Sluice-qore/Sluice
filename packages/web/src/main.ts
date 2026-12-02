@@ -2,6 +2,7 @@ import { readBoard, renderLanding, renderLive, renderNetwork, renderOverview, sp
 import { config, deploymentName } from "./config.js";
 import { syncEvents } from "./events.js";
 import { esc } from "./format.js";
+import { runGate } from "./gate.js";
 import { checkFile, checkPayment, checkPayout, download } from "./receipt.js";
 import { renderTimeline } from "./timeline.js";
 import { connect, deposit, exit, force, pay, refresh, requestLink, setPolicy } from "./wallet.js";
@@ -36,6 +37,14 @@ function showTab(tab: string) {
 
 document.querySelectorAll<HTMLElement>(".tabs button").forEach((el) => el.addEventListener("click", () => (location.hash = `#/account/${el.dataset.tab}`)));
 window.addEventListener("hashchange", route);
+
+// The landing page: the gate animates only while its hero is on screen; a clock; statements that rise into view.
+runGate($<HTMLCanvasElement>("gate"), () => document.body.dataset.view !== "app" && scrollY < innerHeight);
+const tick = () => ($("clock").textContent = `UTC ${new Date().toISOString().slice(11, 19)}`);
+tick();
+setInterval(tick, 1000);
+const reveal = new IntersectionObserver((entries) => entries.forEach((e) => e.isIntersecting && e.target.classList.add("in")), { threshold: 0.3 });
+document.querySelectorAll(".reveal").forEach((el) => reveal.observe(el));
 
 const select = $<HTMLSelectElement>("deployment-select");
 select.innerHTML = config.deployments.map((d) => `<option value="${esc(d)}"${d === deploymentName ? " selected" : ""}>${esc(d)}</option>`).join("");
@@ -80,7 +89,7 @@ async function loadBoard() {
     renderOverview($("overview"), b);
     renderNetwork($("network"), b);
     renderLive($("live"), b);
-    renderLanding($("landing-stats"), $("l-budget"), b);
+    renderLanding($("landing-stats"), $("signal"), b);
     $("fast").textContent = span(b.fast);
     $("slow").textContent = span(b.slow);
   } catch (e) {
