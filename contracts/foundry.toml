@@ -10,6 +10,9 @@ evm_version = "cancun"
 optimizer = true
 optimizer_runs = 200
 via_ir = true
+# Every call a test makes runs as its own transaction, as on chain: its storage starts cold, and
+# it pays its own 21,000 and calldata. Foundry 1.10 does this by default; older versions do not.
+isolate = true
 # Shared test vectors written by the TypeScript library are read from here.
 fs_permissions = [{ access = "read", path = "../vectors" }]
 

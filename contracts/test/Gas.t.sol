@@ -12,7 +12,8 @@ import {Harness} from "./utils/Harness.sol";
 
 /// The diana RPC caps eth_call and eth_estimateGas at 5,000,000 gas
 /// (evidence/2026-11-20-rpc-gas-cap.txt), so every call must fit with room to spare.
-/// Cost = 21,000 + calldata (4 per zero byte, 16 per other byte) + the call's execution gas.
+/// foundry.toml sets `isolate`, so each call is measured as its own transaction: the 21,000, the
+/// calldata (4 per zero byte, 16 per other byte) and execution from cold storage.
 /// The precompile stand-ins are cheaper than the real pqcVerify (25,000 + 8 per input byte,
 /// about 90,000 here), so 100,000 is added per signature check.
 contract GasTest is Harness {
@@ -47,13 +48,8 @@ contract GasTest is Harness {
     function cost(string memory what, address target, bytes memory cd) internal returns (uint256 t) {
         uint256 g = gasleft();
         (bool ok,) = target.call(cd);
-        uint256 exec = g - gasleft();
+        t = g - gasleft();
         require(ok, "call failed");
-        uint256 calldataGas;
-        for (uint256 i; i < cd.length; ++i) {
-            calldataGas += cd[i] == 0 ? 4 : 16;
-        }
-        t = 21_000 + calldataGas + exec;
         console.log(what, t);
     }
 
