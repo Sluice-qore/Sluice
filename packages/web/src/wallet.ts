@@ -468,7 +468,7 @@ export function requestLink(amountQor: string, reference: string, out: HTMLEleme
   amountOf(amountQor, 10n ** 12n);
   const url = new URL(location.href);
   url.search = new URLSearchParams({ deployment: deploymentName, pay: to, amount: amountQor.trim(), ref: reference }).toString();
-  url.hash = "pay";
+  url.hash = "#/account/pay";
   out.innerHTML = `
     <div class="request">
       <div class="qr">${renderSVG(url.toString(), { border: 2 })}</div>

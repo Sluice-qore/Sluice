@@ -27,7 +27,10 @@ export function who(a: string): string {
   return short(a);
 }
 
-export const plural = (n: bigint | number, word: string) => `${n} ${word}${BigInt(n) === 1n ? "" : "s"}`;
+/** "the first sequencer" → "The first sequencer", for a name that opens a line. */
+export const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+
+export const plural =(n: bigint | number, word: string) => `${n} ${word}${BigInt(n) === 1n ? "" : "s"}`;
 
 export function ago(unixSeconds: number): string {
   const s = Math.max(0, Math.round(Date.now() / 1000 - unixSeconds));

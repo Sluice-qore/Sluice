@@ -1,7 +1,7 @@
 import { config } from "./config.js";
 import { blockTime, syncEvents } from "./events.js";
 import type { ContractEvent } from "./events.js";
-import { ALARM, ago, esc, FRAUD, plural, qor, utc, who } from "./format.js";
+import { ALARM, ago, cap, esc, FRAUD, plural, qor, utc, who } from "./format.js";
 
 const WRONG_PAYOUT = 9;
 const KIND_NAMES: Record<number, string> = { 2: "transfer", 3: "exit", 5: "policy change", 6: "freeze", 7: "unfreeze", 8: "cancellation" };
@@ -120,20 +120,19 @@ function describe(ev: ContractEvent, seen: Seen): { text: string; tone?: string 
   }
 }
 
-export async function renderTimeline(el: HTMLElement, timed = 40) {
+/** Renders every event into `el`, newest first, and the newest few into `recent`. */
+export async function renderTimeline(el: HTMLElement, recent: HTMLElement, timed = 40, recentCount = 6) {
   const seen: Seen = { submittedAt: new Map(), hatchOpened: false };
   const items = (await syncEvents())
     .map((ev) => ({ ev, d: describe(ev, seen) }))
     .filter((x): x is { ev: ContractEvent; d: { text: string; tone?: string } } => x.d !== null)
     .reverse();
   const times = await Promise.all(items.slice(0, timed).map((x) => blockTime(x.ev.blockNumber)));
-  el.innerHTML = items.length
-    ? `<ol class="timeline">${items
-        .map(
-          ({ ev, d }, i) =>
-            `<li class="${d.tone ?? ""}"><span class="when">${i < timed ? `${ago(times[i]!)}<br>` : ""}<small>block ${ev.blockNumber}</small></span>` +
-            `<span class="what">${d.text}<br><code title="cast receipt ${ev.transactionHash} --rpc-url ${config.evmRpc}">${ev.transactionHash}</code></span></li>`,
-        )
-        .join("")}</ol>`
-    : "<p>No events yet.</p>";
+  const item = ({ ev, d }: (typeof items)[number], i: number, withHash: boolean) =>
+    `<li class="${d.tone ?? ""}"><i class="mark"></i>` +
+    `<span class="what"><span>${cap(d.text)}</span>${withHash ? `<code title="cast receipt ${ev.transactionHash} --rpc-url ${config.evmRpc}">${ev.transactionHash}</code>` : ""}</span>` +
+    `<time>${i < timed ? ago(times[i]!) : ""}<small>block ${ev.blockNumber}</small></time></li>`;
+  const empty = `<p class="muted">No events yet.</p>`;
+  el.innerHTML = items.length ? `<ol class="feed">${items.map((x, i) => item(x, i, true)).join("")}</ol>` : empty;
+  recent.innerHTML = items.length ? `<ol class="feed compact">${items.slice(0, recentCount).map((x, i) => item(x, i, false)).join("")}</ol>` : empty;
 }

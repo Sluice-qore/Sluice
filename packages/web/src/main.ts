@@ -1,5 +1,5 @@
-import { renderBoard } from "./board.js";
-import { config, deploymentName, rollup } from "./config.js";
+import { readBoard, renderLive, renderNetwork, renderOverview, span } from "./board.js";
+import { config, deploymentName } from "./config.js";
 import { syncEvents } from "./events.js";
 import { esc } from "./format.js";
 import { checkFile, checkPayment, checkPayout, download } from "./receipt.js";
@@ -10,23 +10,46 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const input = (id: string) => $<HTMLInputElement>(id);
 const fail = (el: HTMLElement, e: unknown) => (el.innerHTML = `<p class="bad">${esc((e as Error).message ?? e)}</p>`);
 
+const PAGES = ["overview", "activity", "account", "verify", "network", "about"];
+const TITLES: Record<string, string> = { overview: "Overview", activity: "Activity", account: "Account", verify: "Verify", network: "Network", about: "How it works" };
+
+let shown = "";
+
+/** Routes are #/<page> and, on the account page, #/account/<tab>. */
+function route() {
+  const [, page = "overview", tab] = location.hash.split("/");
+  const current = PAGES.includes(page) ? page : "overview";
+  if (current !== shown) window.scrollTo(0, 0);
+  shown = current;
+  document.querySelectorAll<HTMLElement>(".page").forEach((el) => el.classList.toggle("active", el.dataset.page === current));
+  document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => el.classList.toggle("active", el.dataset.nav === current));
+  if (current === "account") showTab(tab ?? document.querySelector<HTMLElement>(".tabs button.active")?.dataset.tab ?? "deposit");
+  document.title = `${TITLES[current]} · Sluice`;
+}
+
+function showTab(tab: string) {
+  document.querySelectorAll<HTMLElement>(".tabs button").forEach((el) => el.classList.toggle("active", el.dataset.tab === tab));
+  document.querySelectorAll<HTMLElement>(".panel").forEach((el) => el.classList.toggle("active", el.dataset.panel === tab));
+}
+
+document.querySelectorAll<HTMLElement>(".tabs button").forEach((el) => el.addEventListener("click", () => (location.hash = `#/account/${el.dataset.tab}`)));
+window.addEventListener("hashchange", route);
+
+const select = $<HTMLSelectElement>("deployment-select");
+select.innerHTML = config.deployments.map((d) => `<option value="${esc(d)}"${d === deploymentName ? " selected" : ""}>${esc(d)}</option>`).join("");
+select.addEventListener("change", () => {
+  const url = new URL(location.href);
+  url.search = new URLSearchParams({ deployment: select.value }).toString();
+  location.href = url.toString();
+});
 $("rollup").textContent = config.rollup;
 $("deployment").textContent = deploymentName;
-$("switch").innerHTML = config.deployments
-  .filter((d) => d !== deploymentName)
-  .map((d) => `<a href="?deployment=${esc(d)}">See ${esc(d)}</a>`)
-  .join(" · ");
-const span = (s: bigint) => (s % 3600n === 0n ? `${s / 3600n} hour${s === 3600n ? "" : "s"}` : `${s / 60n} minutes`);
-Promise.all([rollup.read.challengePeriod(), rollup.read.slowPeriod()]).then(([fast, slow]) => {
-  $("fast").textContent = span(fast);
-  $("slow").textContent = span(slow);
-});
 if (deploymentName !== "diana-v7") {
   $("timeline-note").textContent =
     "Every event the contract, its operators contract, its promise court and its hatch have emitted, newest first. This deployment runs every clock in minutes, for drills: an operator's real key signs batches that lie, some while every watcher is away, and the contract has to repair what they did.";
 }
 
-// A payment request link: ?pay=<payee>&amount=<QOR>&ref=<text>
+// A payment request link: ?pay=<payee>&amount=<QOR>&ref=<text>, opened on the pay tab.
 const request = new URLSearchParams(location.search);
 if (request.get("pay")) {
   input("s-to").value = request.get("pay")!;
@@ -36,7 +59,9 @@ if (request.get("pay")) {
     "afterbegin",
     `<b>A payment request: ${esc(request.get("amount") ?? "")} QOR to ${esc(request.get("pay")!)}${request.get("ref") ? ` for “${esc(request.get("ref")!)}”` : ""}. Connect QoreX and sign below.</b> `,
   );
+  if (!location.hash.startsWith("#/")) location.hash = "#/account/pay";
 }
+route();
 
 /** Prefills the receipt form with the newest claimed payout. */
 async function prefill() {
@@ -49,14 +74,19 @@ async function prefill() {
 
 async function loadBoard() {
   try {
-    await renderBoard($("board"));
+    const b = await readBoard();
+    renderOverview($("overview"), b);
+    renderNetwork($("network"), b);
+    renderLive($("live"), b);
+    $("fast").textContent = span(b.fast);
+    $("slow").textContent = span(b.slow);
   } catch (e) {
-    fail($("board"), e);
+    fail($("overview"), e);
   }
 }
 async function loadTimeline() {
   try {
-    await renderTimeline($("timeline"));
+    await renderTimeline($("timeline"), $("recent"));
     await prefill();
   } catch (e) {
     fail($("timeline"), e);

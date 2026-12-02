@@ -4,159 +4,227 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Sluice</title>
-    <meta name="description" content="A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react, and whose accounts a stolen key cannot empty." />
-    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%232f4da8'/%3E%3Cpath d='M4 8h8M9 5l3 3-3 3' stroke='white' stroke-width='1.6' fill='none'/%3E%3C/svg%3E" />
+    <meta name="description" content="A post-quantum payments rollup on QoreChain: money leaves slowly enough for a watcher to stop a theft, and a stolen key can only take what its owner allowed." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230369a1'/%3E%3Cpath d='M9 7v18M23 7v18' stroke='white' stroke-width='2.4' stroke-linecap='round'/%3E%3Crect x='11.5' y='8.5' width='9' height='8' rx='1.5' fill='%237dd3fc'/%3E%3Cpath d='M7 22c2.2 1.6 4.4 1.6 6.5 0s4.3-1.6 6.5 0 4.3 1.6 6 0' stroke='%23bae6fd' stroke-width='1.8' fill='none' stroke-linecap='round'/%3E%3C/svg%3E" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" />
     <link rel="stylesheet" href="./src/style.css" />
   </head>
   <body>
-    <header>
-      <h1>Sluice</h1>
-      <p class="lede">A payments rollup on QoreChain whose bridge cannot be drained faster than its watchers can react, and whose accounts a stolen key cannot empty.</p>
-      <p class="sub">
-        Batches need the sequencer's ML-DSA-87 signature and books that balance, and anyone can prove a batch wrong. A
-        batch a watcher vouches for is final after <span id="fast">its challenge window</span>; one nobody vouches for
-        waits <span id="slow">longer</span>, and pays out only once a second bonded operator vouches for it. Exits leave
-        through a budget a watcher can freeze, and a batch proven wrong after it is final is repaired. Each account can set a
-        spending cap and a guardian who can freeze it. Deposits name their recipient only to the operators and the readers. A payment
-        comes with the sequencer's promise to include it, backed by its bond. If the sequencer ignores you, force any
-        transaction on chain; if it stops, a bonded watcher takes its place, and if every operator stops, anyone can
-        open the escape hatch. Live on QoreChain testnet: everything below
-        is read from the chain when the page loads.
-      </p>
-      <p class="sub">Deployment <b id="deployment"></b>, contract <code id="rollup"></code>. <span id="switch"></span></p>
-    </header>
+    <div class="shell">
+      <aside class="sidebar">
+        <a class="brand" href="#/overview">
+          <svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="8" fill="#0369a1" /><path d="M9 7v18M23 7v18" stroke="#fff" stroke-width="2.4" stroke-linecap="round" /><rect x="11.5" y="8.5" width="9" height="8" rx="1.5" fill="#7dd3fc" /><path d="M7 22c2.2 1.6 4.4 1.6 6.5 0s4.3-1.6 6.5 0 4.3 1.6 6 0" stroke="#bae6fd" stroke-width="1.8" fill="none" stroke-linecap="round" /></svg>
+          <span>Sluice<small>Post-quantum payments rollup</small></span>
+        </a>
+        <nav class="nav" aria-label="Pages">
+          <a href="#/overview" data-nav="overview"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5" /><rect x="14" y="3" width="7" height="5" rx="1.5" /><rect x="14" y="12" width="7" height="9" rx="1.5" /><rect x="3" y="16" width="7" height="5" rx="1.5" /></svg>Overview</a>
+          <a href="#/activity" data-nav="activity"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-8 4 16 3-8h4" /></svg>Activity</a>
+          <a href="#/account" data-nav="account"><svg viewBox="0 0 24 24"><path d="M19 7V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-2" /><path d="M21 9h-5a3 3 0 0 0 0 6h5z" /></svg>Account</a>
+          <a href="#/verify" data-nav="verify"><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M8.5 12l2.5 2.5 4.5-5" /></svg>Verify</a>
+          <a href="#/network" data-nav="network"><svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="2.5" /><circle cx="5" cy="19" r="2.5" /><circle cx="19" cy="19" r="2.5" /><path d="M12 7.5v4M12 11.5l-6 5.5M12 11.5l6 5.5" /></svg>Network</a>
+          <a href="#/about" data-nav="about"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" /><path d="M12 11v6M12 7.5v.5" /></svg>How it works</a>
+        </nav>
+        <div class="side-foot">
+          <div class="live" id="live"><i></i><span>Reading the chain…</span></div>
+          <label><span>Deployment</span><select id="deployment-select" aria-label="Deployment"></select></label>
+          <p>QoreChain testnet</p>
+        </div>
+      </aside>
 
-    <main>
-      <section>
-        <h2>Right now</h2>
-        <div id="board"><p>Reading the contract…</p></div>
-      </section>
+      <main>
+        <section class="page" data-page="overview">
+          <header class="page-head">
+            <h1>Overview</h1>
+            <p>Sluice is a payments rollup on QoreChain. Money leaves it through a metered gate, slowly enough for a watcher to stop a theft, and a stolen key can only take what its owner allowed. Everything here is read from the chain as you look.</p>
+          </header>
+          <div id="overview" class="bento"><div class="tile wide"><span class="label">Reading the contract…</span></div></div>
+          <div class="card">
+            <div class="card-head"><h2>Recent activity</h2><a href="#/activity">View all</a></div>
+            <div id="recent"><p class="muted">Reading events…</p></div>
+          </div>
+        </section>
 
-      <section>
-        <h2>What happened</h2>
-        <p class="note" id="timeline-note">Every event the contract, its operators contract, its promise court and its hatch have emitted, newest first.</p>
-        <div id="timeline"><p>Reading events…</p></div>
-      </section>
+        <section class="page" data-page="activity">
+          <header class="page-head">
+            <h1>Activity</h1>
+            <p id="timeline-note">Every event the contract, its operators contract, its promise court and its hatch have emitted, newest first.</p>
+          </header>
+          <div class="card"><div id="timeline"><p class="muted">Reading events…</p></div></div>
+        </section>
 
-      <section>
-        <h2>Check a receipt</h2>
-        <p class="note">
-          A payout receipt says one exit is settled: transition <i>n</i> of batch <i>b</i> pays this amount to this
-          address. This page rebuilds the signed batch text, checks the ML-DSA-87 signature in your browser, asks the
-          chain whether that key is the one the contract bound for the operator that signed the batch and whether the
-          batch is final, and checks the
-          transition against the batch's root.
-        </p>
-        <form id="receipt-form" class="row">
-          <label>Batch <input id="r-batch" size="4" /></label>
-          <label>Transition <input id="r-index" size="4" /></label>
-          <label class="check"><input type="checkbox" id="r-tamper" /> change one digit first</label>
-          <button>Check</button>
-          <button type="button" id="r-download" disabled>Download receipt</button>
-          <label class="file">or a receipt file <input type="file" id="r-file" accept="application/json" /></label>
-        </form>
-        <p class="note">Prefilled with the newest claimed payout. Any exit in a batch works.</p>
+        <section class="page" data-page="account">
+          <header class="page-head">
+            <h1>Account</h1>
+            <p>Your rollup account is your QoreChain account. QoreX signs every transaction: you see the exact text before you approve it, and the contract checks the same bytes if anyone challenges the batch.</p>
+          </header>
+          <div class="card connect">
+            <div>
+              <h2>QoreX</h2>
+              <p>Connecting signs you in once with the account's ML-DSA-87 key, so the services show your balance to you and nobody else.</p>
+            </div>
+            <button id="connect">Connect QoreX</button>
+          </div>
+          <div id="wallet" class="card"></div>
 
-        <h3>Proof of payment</h3>
-        <p class="note">
-          Shows that a payer signed “pay this amount to this payee for this reference” with its bound ML-DSA-87 key, and
-          that the payment is in a final batch. The payer and the payee hold the transaction hash; nobody else can ask.
-        </p>
-        <form id="payment-form" class="row">
-          <label>Transaction <input id="p-tx" size="44" placeholder="0x…" /></label>
-          <label>Reference <input id="p-ref" size="16" placeholder="invoice 7" /></label>
-          <button>Check</button>
-        </form>
-        <div id="receipt"></div>
-      </section>
+          <div class="tabs" role="tablist">
+            <button type="button" data-tab="deposit">Deposit</button>
+            <button type="button" data-tab="pay">Pay</button>
+            <button type="button" data-tab="request">Request</button>
+            <button type="button" data-tab="exit">Exit</button>
+            <button type="button" data-tab="guard">Guard</button>
+            <button type="button" data-tab="force">Force an exit</button>
+          </div>
 
-      <section>
-        <h2>Use it with QoreX</h2>
-        <p class="note">
-          Your rollup account is your QoreChain account. Connecting signs you in with the account's ML-DSA-87 key, once,
-          so the services show your balance to you and nobody else. QoreX signs every transaction: you see the exact text
-          before you approve it, and the contract checks the same bytes if anyone challenges the batch.
-        </p>
-        <div class="row"><button id="connect">Connect QoreX</button></div>
-        <div id="wallet"></div>
+          <div class="card panel" data-panel="deposit">
+            <h2>Deposit</h2>
+            <p class="note">For yourself or anyone. The recipient is sealed with ML-KEM-1024 to the operators and the readers; the chain shows who deposited how much, not for whom. A deposit is an EVM transaction, so it goes through an EVM wallet that holds the same account, such as MetaMask, while the account has an EVM window open.</p>
+            <form id="deposit-form" class="form">
+              <label>Amount (QOR) <input id="d-amount" inputmode="decimal" placeholder="0.0" /></label>
+              <label class="span-2">For <input id="d-for" placeholder="0x… (empty: this account)" /></label>
+              <div class="actions"><button>Deposit</button></div>
+            </form>
+          </div>
 
-        <h3>Deposit</h3>
-        <p class="note">
-          For yourself or anyone. The recipient is sealed with ML-KEM-1024 to the operators (the sequencer and the
-          watchers) and the readers; the chain shows who deposited how much, not for whom. A deposit is an EVM transaction, so it goes
-          through an EVM wallet that holds the same account, such as MetaMask, while the account has an EVM window open.
-        </p>
-        <form id="deposit-form" class="row">
-          <label>Amount <input id="d-amount" size="8" placeholder="QOR" /></label>
-          <label>For <input id="d-for" size="44" placeholder="0x… (empty: this account)" /></label>
-          <button>Deposit</button>
-        </form>
+          <div class="card panel" data-panel="pay">
+            <h2>Pay</h2>
+            <p class="note" id="pay-note">The sequencer answers with a promise, signed with its ML-DSA-87 key, to include the payment by a named batch and time: two minutes when its queue is short. If no batch does, anyone holding the promise can claim it, and that operator's bond pays the payee.</p>
+            <form id="send-form" class="form">
+              <label class="span-2">To <input id="s-to" placeholder="0x…" /></label>
+              <label>Amount (QOR) <input id="s-amount" inputmode="decimal" placeholder="0.0" /></label>
+              <label>Reference <input id="s-ref" placeholder="optional" /></label>
+              <div class="actions"><button>Sign and pay</button></div>
+            </form>
+          </div>
 
-        <h3>Request a payment</h3>
-        <form id="request-form" class="row">
-          <label>Amount <input id="q-amount" size="8" placeholder="QOR" /></label>
-          <label>Reference <input id="q-ref" size="16" placeholder="invoice 7" /></label>
-          <button>Make a link</button>
-        </form>
+          <div class="card panel" data-panel="request">
+            <h2>Request a payment</h2>
+            <p class="note">Makes a link and a QR code that ask anyone to pay this account an amount for a reference.</p>
+            <form id="request-form" class="form">
+              <label>Amount (QOR) <input id="q-amount" inputmode="decimal" placeholder="0.0" /></label>
+              <label>Reference <input id="q-ref" placeholder="invoice 7" /></label>
+              <div class="actions"><button>Make a link</button></div>
+            </form>
+          </div>
 
-        <h3 id="pay">Pay</h3>
-        <p class="note" id="pay-note">
-          The sequencer answers with a promise, signed with its ML-DSA-87 key, to include the payment by a named batch and time: two minutes when its queue is short, longer when it is not.
-          If no batch does, anyone holding the promise can claim it, and that operator's bond pays the payee.
-        </p>
-        <form id="send-form" class="row">
-          <label>To <input id="s-to" size="44" placeholder="0x…" /></label>
-          <label>Amount <input id="s-amount" size="8" placeholder="QOR" /></label>
-          <label>Reference <input id="s-ref" size="16" placeholder="optional" /></label>
-          <button>Sign and pay</button>
-        </form>
+          <div class="card panel" data-panel="exit">
+            <h2>Exit</h2>
+            <p class="note">An exit leaves the rollup in the next batch and pays any address on QoreChain, this account if you leave it empty. Once the batch is final, a watchtower claims the payout and the exit budget pays it.</p>
+            <form id="exit-form" class="form">
+              <label class="span-2">To <input id="e-to" placeholder="0x… (empty: this account)" /></label>
+              <label>Amount (QOR) <input id="e-amount" inputmode="decimal" placeholder="0.0" /></label>
+              <div class="actions"><button>Sign exit</button></div>
+            </form>
+          </div>
 
-        <h3>Exit</h3>
-        <p class="note">
-          An exit leaves the rollup in the next batch and pays any address on QoreChain, this account if you leave it
-          empty. Once the batch is final, a watchtower claims the payout and the exit budget pays it.
-        </p>
-        <form id="exit-form" class="row">
-          <label>To <input id="e-to" size="44" placeholder="0x… (empty: this account)" /></label>
-          <label>Amount <input id="e-amount" size="8" placeholder="QOR" /></label>
-          <button>Sign exit</button>
-        </form>
+          <div class="card panel" data-panel="guard">
+            <h2>Guard your account</h2>
+            <p class="note">A cap limits what can leave per hour, by payments and exits together. A guardian, another account or a second device, can freeze this account at once but never spend from it. Lowering the cap or naming a first guardian takes effect at once; raising or removing the cap, or changing the guardian, waits a day (minutes on the drill deployments), and the guardian can cancel it meanwhile.</p>
+            <form id="policy-form" class="form">
+              <label>Cap per hour (QOR) <input id="g-cap" inputmode="decimal" placeholder="0: none" /></label>
+              <label class="span-2">Guardian <input id="g-guardian" placeholder="0x… (empty: none)" /></label>
+              <div class="actions"><button>Sign</button></div>
+            </form>
+          </div>
 
-        <h3>Guard your account</h3>
-        <p class="note">
-          A cap limits what can leave per hour, by payments and exits together. A guardian, another account or a second
-          device, can freeze this account at once but never spend from it. Lowering the cap or naming a first guardian
-          takes effect at once; raising or removing the cap, or changing the guardian, waits a day (minutes on the drill
-          deployment), and the guardian can cancel it meanwhile. A stolen key can then take at most one hour's cap.
-        </p>
-        <form id="policy-form" class="row">
-          <label>Cap per hour <input id="g-cap" size="8" placeholder="QOR (0: none)" /></label>
-          <label>Guardian <input id="g-guardian" size="44" placeholder="0x… (empty: none)" /></label>
-          <button>Sign</button>
-        </form>
+          <div class="card panel" data-panel="force">
+            <h2>Force an exit</h2>
+            <p class="note">If the sequencer ignores your exit, sign it here and a watchtower queues it on chain. The contract checks your signature, and the sequencer's next batches must take it. If the sequencer stops instead, a bonded watcher takes over; if every operator stops, the escape hatch opens and every balance can leave.</p>
+            <form id="force-form" class="form">
+              <label class="span-2">To <input id="f-to" placeholder="0x… (empty: this account)" /></label>
+              <label>Amount (QOR) <input id="f-amount" inputmode="decimal" placeholder="0.0" /></label>
+              <div class="actions"><button>Sign and force</button></div>
+            </form>
+          </div>
+          <div id="sign-out" class="card output"></div>
+        </section>
 
-        <h3>Force an exit</h3>
-        <p class="note">
-          If the sequencer ignores your exit, sign it here and a watchtower queues it on chain. The contract checks your
-          signature, and the sequencer's next batches must take it. If it stops instead, a bonded watcher takes over and
-          takes it; if every operator stops, the escape hatch opens and every balance can leave.
-        </p>
-        <form id="force-form" class="row">
-          <label>To <input id="f-to" size="44" placeholder="0x… (empty: this account)" /></label>
-          <label>Amount <input id="f-amount" size="8" placeholder="QOR" /></label>
-          <button>Sign and force</button>
-        </form>
-        <div id="sign-out"></div>
-      </section>
-    </main>
+        <section class="page" data-page="verify">
+          <header class="page-head">
+            <h1>Verify</h1>
+            <p>Check a receipt without trusting our servers. This page rebuilds the signed batch text, checks the ML-DSA-87 signature in your browser, and asks the chain whether that key is the one the contract bound for the operator that signed the batch, and whether the batch is settled.</p>
+          </header>
+          <div class="toolbar">
+            <label class="check"><input type="checkbox" id="r-tamper" /> Change one digit first, to watch a check fail</label>
+          </div>
+          <div class="grid-2">
+            <div class="card">
+              <h2>Payout receipt</h2>
+              <p class="note">Transition <i>n</i> of batch <i>b</i> pays this amount to this address. Prefilled with the newest claimed payout; any exit in a batch works.</p>
+              <form id="receipt-form" class="form">
+                <label>Batch <input id="r-batch" inputmode="numeric" /></label>
+                <label>Transition <input id="r-index" inputmode="numeric" /></label>
+                <label class="full">Or a receipt file <input type="file" id="r-file" accept="application/json" /></label>
+                <div class="actions full"><button>Check</button><button type="button" id="r-download" disabled>Download receipt</button></div>
+              </form>
+            </div>
+            <div class="card">
+              <h2>Proof of payment</h2>
+              <p class="note">The payer signed “pay this amount to this payee for this reference” with its bound ML-DSA-87 key, and the payment is in a settled batch. The payer and the payee hold the transaction hash; nobody else can ask.</p>
+              <form id="payment-form" class="form">
+                <label class="full">Transaction <input id="p-tx" placeholder="0x…" /></label>
+                <label class="full">Reference <input id="p-ref" placeholder="invoice 7" /></label>
+                <div class="actions full"><button>Check</button></div>
+              </form>
+            </div>
+          </div>
+          <div id="receipt" class="card"></div>
+        </section>
 
-    <footer>
-      <p>
-        Testnet only. The contract checks post-quantum signatures, but EVM transactions themselves are signed with
-        secp256k1, and QoreChain's validators use ed25519. The threat model, the spec and every transaction hash are in
-        the repository.
-      </p>
-    </footer>
+        <section class="page" data-page="network">
+          <header class="page-head">
+            <h1>Network</h1>
+            <p>Who runs this deployment, what each of them has at stake, and whether every watchtower agrees with the chain.</p>
+          </header>
+          <div id="network"><div class="card"><p class="muted">Reading the contract…</p></div></div>
+        </section>
+
+        <section class="page" data-page="about">
+          <header class="page-head">
+            <h1>How it works</h1>
+            <p class="intro">Bridges and rollups have lost far more money through unchecked exits than through broken signatures. Sluice limits the way out at every level, and keeps it open when every operator stops.</p>
+          </header>
+          <div class="features">
+            <div class="card feature">
+              <h2><svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6z" /><path d="M8.5 12l2.5 2.5 4.5-5" /></svg>Signed, balanced batches</h2>
+              <p>Every batch carries the sequencer's ML-DSA-87 signature, checked on chain with QoreChain's <code>pqcVerify</code>, and books that balance. Anyone can prove a batch wrong during its window.</p>
+            </div>
+            <div class="card feature">
+              <h2><svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="3" /><circle cx="17" cy="10" r="2.5" /><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6M14 20c0-2.4 1.3-4.3 3-4.3s4 1.9 4 4.3" /></svg>No vouch, no payout</h2>
+              <p>A batch a second bonded operator vouches for is final after <span id="fast">its challenge window</span>; one nobody vouches for waits <span id="slow">longer</span>, and pays nothing until someone does.</p>
+            </div>
+            <div class="card feature">
+              <h2><svg viewBox="0 0 24 24"><path d="M6 4v16M18 4v16" /><path d="M9 6h6v6H9z" /><path d="M4 18c2 1.4 4 1.4 6 0s4-1.4 6 0 4 1.4 4 0" /></svg>A metered gate</h2>
+              <p>Exits leave through a budget sized to the escrow, first come, first served. Any watcher can freeze payouts with a signed alarm; lifting it takes all of them.</p>
+            </div>
+            <div class="card feature">
+              <h2><svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.7L4 8.6" /><path d="M4 4v4.6h4.6" /></svg>Lies get repaired</h2>
+              <p>A settled batch proven wrong is still convicted. A lying payout is voided and the right one queued; a lie about the state closes the rollup at the batch before it, and moves an open hatch back.</p>
+            </div>
+            <div class="card feature">
+              <h2><svg viewBox="0 0 24 24"><rect x="4" y="10" width="16" height="11" rx="2" /><path d="M8 10V7a4 4 0 0 1 8 0v3" /></svg>Private, promised payments</h2>
+              <p>Deposit recipients and batch data are sealed with ML-KEM-1024 to the operators and readers. Each payment comes with the sequencer's promise to include it, backed by its bond.</p>
+            </div>
+            <div class="card feature">
+              <h2><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9" /><path d="M12 7v5l3 2" /><path d="M16 3h5v5" /></svg>Guarded accounts</h2>
+              <p>An account can set an hourly cap and a guardian who can freeze it but never spend. Loosening waits a day, so a stolen key takes at most one hour's cap before the guardian freezes it.</p>
+            </div>
+          </div>
+          <div class="card">
+            <h2>There is always a way out</h2>
+            <p class="muted">If the sequencer ignores you, force any transaction on chain. If it stops, a bonded watcher takes its place. If every operator stops, anyone can open the escape hatch, and every account leaves with its balance in the newest vouched batch. There is no admin key.</p>
+            <div class="links">
+              <a href="https://github.com/Sluice-qore/Sluice">Source on GitHub</a>
+              <a href="https://github.com/Sluice-qore/Sluice/blob/master/SPEC.md">Specification</a>
+              <a href="https://github.com/Sluice-qore/Sluice/blob/master/THREAT_MODEL.md">Threat model</a>
+              <a href="https://github.com/Sluice-qore/Sluice/blob/master/EVIDENCE.md">Evidence</a>
+            </div>
+          </div>
+          <footer class="fine">Testnet only. The contract checks post-quantum signatures, but EVM transactions themselves are signed with secp256k1, and QoreChain's validators use ed25519. Deployment <b id="deployment"></b>, contract <code id="rollup"></code>.</footer>
+        </section>
+      </main>
+    </div>
     <script type="module" src="./src/main.ts"></script>
   </body>
 </html>
