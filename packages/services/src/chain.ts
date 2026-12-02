@@ -15,10 +15,14 @@ export const dianaChain = defineChain({
   rpcUrls: { default: { http: [diana.evmRpc] } },
 });
 
-export const publicClient = createPublicClient({ chain: dianaChain, transport: http(diana.evmRpc) });
+// The public RPC answers 503 "too many concurrent requests" and Cloudflare's 429 under load, and a
+// busy getLogs can take half a minute: wait for it, and back off and retry (viem retries both codes).
+const transport = () => http(diana.evmRpc, { timeout: 60_000, retryCount: 6, retryDelay: 1_000 });
+
+export const publicClient = createPublicClient({ chain: dianaChain, transport: transport() });
 
 export function walletFor(actor: Actor) {
-  return createWalletClient({ chain: dianaChain, transport: http(diana.evmRpc), account: privateKeyToAccount(actor.privateKey) });
+  return createWalletClient({ chain: dianaChain, transport: transport(), account: privateKeyToAccount(actor.privateKey) });
 }
 
 type Writable = ContractFunctionName<typeof exitGovernorAbi, "nonpayable" | "payable">;
@@ -84,8 +88,9 @@ export function errorText(e: unknown): string {
   return extra.length ? `${lines[0]} (${extra.join("; ")})` : lines[0]!;
 }
 
+/** One chunk at a time: every service reads the same RPC, which refuses many requests at once. */
 export const getLogs = (address: Address, fromBlock: bigint, toBlock: bigint) =>
-  getLogsChunked(publicClient, address, fromBlock, toBlock);
+  getLogsChunked(publicClient, address, fromBlock, toBlock, 1);
 
 export async function confirm(hash: Hash): Promise<TransactionReceipt> {
   const receipt = await publicClient.waitForTransactionReceipt({ hash, timeout: 120_000 });

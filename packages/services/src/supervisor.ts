@@ -9,6 +9,7 @@ import { keyNames, loadActor } from "./keys.js";
 /** A service that stayed up this long has its restart delay reset. */
 const HEALTHY_MS = 10 * 60_000;
 const MAX_DELAY_MS = 60_000;
+const START_GAP_MS = 15_000;
 
 const log = (msg: string) => console.log(`${new Date().toISOString()} up ${msg}`);
 
@@ -77,5 +78,6 @@ export async function runAll() {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
   log(`${DEPLOYMENT}: ${services.map((s) => s.name).join(", ")}`);
-  services.forEach(start);
+  // A few seconds apart, so their first replays of the chain do not reach the RPC all at once.
+  services.forEach((s, i) => setTimeout(() => start(s), i * START_GAP_MS));
 }

@@ -12,12 +12,12 @@ import type { AccountProof, Address, BatchHeader, Hex } from "./types.js";
 // RPC is used: it allows browser calls, unlike QoreChain's REST API.
 
 /** The public RPC refuses eth_getLogs over more than 10,000 blocks, so ask in chunks, four at a time. */
-export async function getLogsChunked(client: PublicClient, address: Address, fromBlock: bigint, toBlock: bigint) {
+export async function getLogsChunked(client: PublicClient, address: Address, fromBlock: bigint, toBlock: bigint, parallel = 4) {
   const ranges: [bigint, bigint][] = [];
   for (let start = fromBlock; start <= toBlock; start += 10_000n) ranges.push([start, start + 9_999n < toBlock ? start + 9_999n : toBlock]);
   const logs = [];
-  for (let i = 0; i < ranges.length; i += 4) {
-    const parts = await Promise.all(ranges.slice(i, i + 4).map(([from, to]) => client.getLogs({ address, fromBlock: from, toBlock: to })));
+  for (let i = 0; i < ranges.length; i += parallel) {
+    const parts = await Promise.all(ranges.slice(i, i + parallel).map(([from, to]) => client.getLogs({ address, fromBlock: from, toBlock: to })));
     for (const part of parts) logs.push(...part);
   }
   return logs;
