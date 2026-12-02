@@ -524,7 +524,7 @@
           "0x0000000000000000000000000000000000000000000000000000000000000000"
         ]
       },
-      "reason": "transition 1: wrong state, payout or blind"
+      "reason": "transition 1: wrong state or blind"
     },
     "badOpening": {
       "transitionsRoot": "0x88a06ad7b3c7740e88a1648f3d7a33a448295d9e71ca6ea1d980639a8936c62b",
