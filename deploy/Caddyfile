@@ -1,0 +1,4 @@
+{$SLUICE_HOST} {
+	encode gzip
+	reverse_proxy sluice:8080
+}

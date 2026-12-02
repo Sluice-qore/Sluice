@@ -1,0 +1,29 @@
+# On a server: put SLUICE_KEYS=<base64 tar.gz of the operators' .keys/*.json> in /etc/sluice/keys.env
+# (root only), then: SLUICE_HOST=<hostname> docker compose -f deploy/compose.yaml up -d --build
+name: sluice
+
+services:
+  sluice:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: always
+    env_file: /etc/sluice/keys.env
+    volumes:
+      - state:/data
+
+  caddy:
+    image: caddy:2.10
+    restart: always
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      SLUICE_HOST: ${SLUICE_HOST:?set SLUICE_HOST to the public hostname}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - certificates:/data
+
+volumes:
+  state:
+  certificates:
