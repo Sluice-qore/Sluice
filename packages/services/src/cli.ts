@@ -38,6 +38,7 @@ import { createKey, keyNames, loadActor } from "./keys.js";
 import type { Actor } from "./keys.js";
 import { balanceUqor, bankSend, kemRegistered, openWindow, pqcStatus, registerKemKey, registerPqcKey, windowLive } from "./native.js";
 import { runSequencer } from "./sequencer.js";
+import { runGateway } from "./gateway.js";
 import { runAll } from "./supervisor.js";
 import { runWatchtower } from "./watchtower.js";
 
@@ -96,6 +97,7 @@ const usage = `exitgov <command>          (DEPLOYMENT=${DEPLOYMENT}; set it to p
   info                            the deployed rollup: keys, escrow, budget, books, batches, queue
 
   up                              run every service of the deployment we hold keys for, restarting any that stops
+  gateway <port> <page dir>       serve the built page, and each service under /api/<its port>, from one port
   sequencer [name] [port]         run an operator's sequencer: active, or standing by to take over
   watchtower <name> [port] [--standby]   run a watchtower; --standby also runs its standby sequencer
   deposit <from> <QOR> [for <to>] deposit for yourself or another account; only the operators see for whom
@@ -291,6 +293,10 @@ async function main(argv: string[]) {
     }
     case "up":
       return runAll();
+    case "gateway": {
+      const base = basePort();
+      return runGateway(Number(need(args[0], "port")), [0, 1, 2, 3, 4, 5, 6].map((k) => base + k), need(args[1], "page dir"));
+    }
     case "sequencer": {
       const name = args[0] ?? "sequencer";
       const port = args[1] ? Number(args[1]) : operatorPort(loadDeployment(), (await loadActor(name)).evm);

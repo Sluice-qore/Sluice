@@ -1,0 +1,12 @@
+.git
+.keys
+.state
+**/node_modules
+**/dist
+contracts
+evidence
+vectors
+docs
+*.log
+.env
+.env.*
