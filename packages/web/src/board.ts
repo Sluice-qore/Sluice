@@ -281,6 +281,13 @@ export function renderNetwork(el: HTMLElement, b: Board) {
     </div>`;
 }
 
+/** The landing page's live strip, and the budget on its gate drawing. */
+export function renderLanding(strip: HTMLElement, budget: HTMLElement, b: Board) {
+  const values = [qor(b.escrow), `${b.attested} of ${b.batchCount}`, `${agreeing(b)} of ${b.watchtowers.length}`, b.block.toLocaleString("en")];
+  strip.querySelectorAll("b").forEach((el, i) => (el.textContent = values[i]!));
+  budget.textContent = qor(b.capacity);
+}
+
 export function renderLive(el: HTMLElement, b: Board) {
   el.classList.add("on");
   el.querySelector("span")!.textContent = `Live · block ${b.block} · ${agreeing(b)}/${b.watchtowers.length} watchtowers agree`;

@@ -1,4 +1,4 @@
-import { readBoard, renderLive, renderNetwork, renderOverview, span } from "./board.js";
+import { readBoard, renderLanding, renderLive, renderNetwork, renderOverview, span } from "./board.js";
 import { config, deploymentName } from "./config.js";
 import { syncEvents } from "./events.js";
 import { esc } from "./format.js";
@@ -10,21 +10,23 @@ const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as 
 const input = (id: string) => $<HTMLInputElement>(id);
 const fail = (el: HTMLElement, e: unknown) => (el.innerHTML = `<p class="bad">${esc((e as Error).message ?? e)}</p>`);
 
-const PAGES = ["overview", "activity", "account", "verify", "network", "about"];
-const TITLES: Record<string, string> = { overview: "Overview", activity: "Activity", account: "Account", verify: "Verify", network: "Network", about: "How it works" };
+const PAGES = ["overview", "activity", "account", "verify", "network"];
+const TITLES: Record<string, string> = { overview: "Overview", activity: "Activity", account: "Account", verify: "Verify", network: "Network" };
 
 let shown = "";
 
-/** Routes are #/<page> and, on the account page, #/account/<tab>. */
+/** The landing page is #/ (and #/how, its explanation); the app's pages are #/<page>, and #/account/<tab>. */
 function route() {
-  const [, page = "overview", tab] = location.hash.split("/");
-  const current = PAGES.includes(page) ? page : "overview";
+  const [, page = "", tab] = location.hash.split("/");
+  const current = PAGES.includes(page) ? page : "home";
   if (current !== shown) window.scrollTo(0, 0);
   shown = current;
+  document.body.dataset.view = current === "home" ? "home" : "app";
   document.querySelectorAll<HTMLElement>(".page").forEach((el) => el.classList.toggle("active", el.dataset.page === current));
   document.querySelectorAll<HTMLElement>("[data-nav]").forEach((el) => el.classList.toggle("active", el.dataset.nav === current));
   if (current === "account") showTab(tab ?? document.querySelector<HTMLElement>(".tabs button.active")?.dataset.tab ?? "deposit");
-  document.title = `${TITLES[current]} · Sluice`;
+  if (page === "how") $("how").scrollIntoView();
+  document.title = current === "home" ? "Sluice: payments that can't be drained" : `${TITLES[current]} · Sluice`;
 }
 
 function showTab(tab: string) {
@@ -78,6 +80,7 @@ async function loadBoard() {
     renderOverview($("overview"), b);
     renderNetwork($("network"), b);
     renderLive($("live"), b);
+    renderLanding($("landing-stats"), $("l-budget"), b);
     $("fast").textContent = span(b.fast);
     $("slow").textContent = span(b.slow);
   } catch (e) {
